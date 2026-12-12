@@ -2570,6 +2570,49 @@ body.modal-open {
   background: #ffffff;
 }
 
+/* PDF.js pages, used on phones: a scrolling column of page canvases. */
+.media-viewer-pdf-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: rgba(7, 11, 20, 0.85);
+  -webkit-overflow-scrolling: touch;
+}
+
+.media-viewer-pdf-page {
+  display: block;
+  width: 100%;
+  height: auto;
+  flex: none;
+  border-radius: 2px;
+  background: #ffffff;
+}
+
+.media-viewer-pdf-open {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(9, 14, 26, 0.88);
+  box-shadow: inset 0 0 0 1px rgba(244, 182, 194, 0.35);
+  color: var(--white);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
+.media-viewer-pdf-error {
+  padding: 16px;
+  color: var(--gray);
+}
+
 .modal-media-slot.has-media {
   border-style: solid;
   border-color: rgba(148, 163, 184, 0.08);
@@ -3416,6 +3459,22 @@ body.modal-open {
   .media-viewer-overlay.raw-active .media-viewer-container {
     width: 88vw;
     height: 64vh;
+  }
+
+  /* PDFs: stack the report above its description instead of beside a 320px sidebar. */
+  .media-viewer-overlay.pdf-active {
+    padding: 16px 12px;
+  }
+
+  .media-viewer-overlay.pdf-active .media-viewer-container {
+    grid-template-columns: 1fr;
+    width: 94vw;
+    height: auto;
+  }
+
+  .media-viewer-overlay.pdf-active .media-viewer-display {
+    height: 70vh;
+    max-height: 70vh;
   }
 
   .media-viewer-close {

@@ -3290,6 +3290,11 @@ function openMediaItems(items, index = 0) {
   renderMediaViewerItem(item);
 }
 
+// Phones and tablets (and any browser without a built-in PDF viewer) get PDF.js pages.
+function usePdfCanvas() {
+  return navigator.pdfViewerEnabled === false || window.matchMedia("(max-width: 980px), (pointer: coarse)").matches;
+}
+
 function renderMediaViewerItem(item) {
   // Clear previous content
   mediaViewerDisplay.innerHTML = "";
@@ -3321,6 +3326,29 @@ function renderMediaViewerItem(item) {
     video.muted = true;
     video.setAttribute("playsinline", "true");
     mediaViewerDisplay.appendChild(video);
+  } else if (item.type === "pdf" && usePdfCanvas()) {
+    // Phones can't show a PDF in an iframe, so draw its pages directly.
+    const pages = document.createElement("div");
+    pages.className = "media-viewer-pdf media-viewer-pdf-pages";
+    pages.tabIndex = 0;
+    pages.setAttribute("role", "region");
+    pages.setAttribute("aria-label", displayTitle);
+    const open = document.createElement("a");
+    open.className = "media-viewer-pdf-open";
+    open.href = item.src;
+    open.target = "_blank";
+    open.rel = "noopener noreferrer";
+    open.textContent = "Open PDF ↗";
+    pages.appendChild(open);
+    mediaViewerDisplay.appendChild(pages);
+    import("./src/pdfPages.js")
+      .then(({ renderPdfPages }) => renderPdfPages(pages, item.src))
+      .catch(() => {
+        const note = document.createElement("p");
+        note.className = "media-viewer-pdf-error";
+        note.textContent = "The report couldn't be shown here. Use Open PDF instead.";
+        pages.appendChild(note);
+      });
   } else if (item.type === "pdf") {
     const iframe = document.createElement("iframe");
     iframe.src = `${item.src}#view=FitH&page=1`;

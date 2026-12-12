@@ -12,6 +12,7 @@
     "vite": "^6.3.5"
   },
   "dependencies": {
+    "pdfjs-dist": "4.10.38",
     "three": "^0.165.0"
   }
 }
