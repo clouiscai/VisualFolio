@@ -36,7 +36,8 @@ function createSpacefield() {
   } catch (e) {
     return; // No WebGL — leave the CSS page gradient as the background.
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, lowPower ? 1.5 : 2));
+  // Thin lines and stars look the same at 1.5x; 2x would double the pixels for nothing.
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, lowPower ? 1.25 : 1.5));
   renderer.setClearColor(0x000000, 0);
 
   const scene = new THREE.Scene();
@@ -629,7 +630,8 @@ function createSpacefield() {
     ptr.x += (ptr.tx - ptr.x) * Math.min(1, dt * 3.5);
     ptr.y += (ptr.ty - ptr.y) * Math.min(1, dt * 3.5);
 
-    renderFrame(dt);
+    // A project or album covers the whole background: skip drawing it until they close.
+    if (!document.body.classList.contains("modal-open")) renderFrame(dt);
     requestAnimationFrame(animate);
   }
 
@@ -2820,12 +2822,28 @@ function initModalScene(projectId) {
 
   resize();
   animate();
+  modalAnimate = animate;
 
   canvas._resizeHandler = resize;
   window.addEventListener("resize", resize);
 }
 
+let modalAnimate = null;
+let pendingModalScene = null;
+
+function pauseModalScene() {
+  if (modalAnimFrameId) cancelAnimationFrame(modalAnimFrameId);
+  modalAnimFrameId = null;
+}
+
+function resumeModalScene() {
+  if (!modalAnimate || modalAnimFrameId) return;
+  modalAnimFrameId = requestAnimationFrame(modalAnimate);
+}
+
 function cleanupModalScene() {
+  pendingModalScene = null;
+  modalAnimate = null;
   if (modalInteractionCleanup) {
     modalInteractionCleanup();
     modalInteractionCleanup = null;
@@ -3011,7 +3029,7 @@ function openModal(projectId) {
   gallery.innerHTML = data.media
     .map((item, index) => {
       if (item.type === "image") {
-        return `<div class="modal-media-slot has-media" data-index="${index}"><img src="${item.src}" alt="${item.alt || ""}" loading="lazy"></div>`;
+        return `<div class="modal-media-slot has-media" data-index="${index}"><img src="${item.src}" alt="${item.alt || ""}" loading="lazy" decoding="async"></div>`;
       } else if (item.type === "video") {
         return `<div class="modal-media-slot has-media" data-index="${index}"><video src="${item.src}" preload="metadata"></video></div>`;
       } else if (item.type === "pdf") {
@@ -3305,16 +3323,21 @@ function openModal(projectId) {
   selectModalTab("overview", false);
   openDialogFocus(overlay, closeBtn);
 
-  // Initialize Three.js scene
-  initModalScene(projectId);
+  // The 3D scene lives on the second tab: build it the first time that tab opens, so
+  // opening a project never waits on WebGL setup or shader compiles.
+  cleanupModalScene();
+  pendingModalScene = projectId;
+}
 
-  // Recalculate sizing after modal transition has completed
-  setTimeout(() => {
-    const canvas = document.querySelector("#modalScene");
-    if (canvas && canvas._resizeHandler) {
-      canvas._resizeHandler();
-    }
-  }, 150);
+function showModalScene() {
+  if (pendingModalScene) {
+    const id = pendingModalScene;
+    pendingModalScene = null;
+    initModalScene(id);
+  } else {
+    resumeModalScene();
+  }
+  document.querySelector("#modalScene")?._resizeHandler?.();
 }
 
 function closeModal() {
@@ -3370,6 +3393,22 @@ function visualTabLabel(projectId, data) {
   return "Visual";
 }
 
+// Decode a project's gallery images off the main thread while the pointer is on its card,
+// so the popup paints at once instead of decoding full-size photos on its first frame.
+const warmedProjects = new Set();
+function warmProject(projectId) {
+  if (warmedProjects.has(projectId)) return;
+  warmedProjects.add(projectId);
+  (projectData[projectId]?.media || [])
+    .filter((item) => item.type === "image")
+    .forEach((item) => {
+      const img = new Image();
+      img.decoding = "async";
+      img.src = item.src;
+      img.decode().catch(() => {});
+    });
+}
+
 // The popup opens on the same image the card shows, so the two can morph into each other.
 function fillModalCover(projectId) {
   const cover = document.getElementById("modal-cover");
@@ -3415,8 +3454,9 @@ function selectModalTab(name, animate = true) {
     modalPanels[name].classList.add("is-entering");
   }
   placeTabIndicator(animate);
-  // The 3D scene was sized while hidden; give it the panel's real size now.
-  if (name === "visual") document.querySelector("#modalScene")?._resizeHandler?.();
+  // Run the 3D scene only while its tab is showing.
+  if (name === "visual") showModalScene();
+  else pauseModalScene();
 }
 
 modalTabs.forEach((tab, index) => {
@@ -3463,7 +3503,9 @@ function openProject(card) {
     openModal(card.dataset.project);
     modal.classList.add("vt-named");
   });
-  transition.finished.finally(() => {
+  // A click during the morph skips it; that is expected, so don't report it as an error.
+  transition.ready.catch(() => {});
+  transition.finished.catch(() => {}).finally(() => {
     modal.classList.remove("vt-named");
     overlay.classList.remove("project-overlay-instant");
   });
@@ -3483,7 +3525,9 @@ function closeProject() {
     closeModal();
     setSharedNames(card, true);
   });
-  transition.finished.finally(() => {
+  // A click during the morph skips it; that is expected, so don't report it as an error.
+  transition.ready.catch(() => {});
+  transition.finished.catch(() => {}).finally(() => {
     setSharedNames(card, false);
     overlay.classList.remove("project-overlay-instant");
   });
@@ -3542,6 +3586,8 @@ document.querySelectorAll(".project-card[data-project]").forEach((card) => {
   if (tags && data) tags.innerHTML = data.tags.slice(0, 4).map((tag) => `<li>${tag}</li>`).join("");
 
   card.addEventListener("click", () => openProject(card));
+  card.addEventListener("pointerenter", () => warmProject(card.dataset.project));
+  card.addEventListener("focusin", () => warmProject(card.dataset.project));
   card.addEventListener("mouseenter", () => setCardExpanded(card, true));
   card.addEventListener("mouseleave", () => setCardExpanded(card, false));
   card.addEventListener("focusin", () => setCardExpanded(card, true));
