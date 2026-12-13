@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { fieldNoteCategories, fieldNotes } from "./src/data/fieldNotes.js";
-import { initSwarmRebuild } from "./src/swarmRebuild.js";
 
 const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -53,49 +52,13 @@ function createSpacefield() {
   };
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const smooth = (t) => t * t * (3 - 2 * t);
-  const lerp = (a, b, t) => a + (b - a) * t;
-
-  // ── Soft radial-gradient sprite texture (shared by all glows) ────────────
-  function glowTexture() {
-    const s = 128;
-    const cv = document.createElement("canvas");
-    cv.width = cv.height = s;
-    const g = cv.getContext("2d");
-    const grd = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
-    grd.addColorStop(0, "rgba(255,255,255,1)");
-    grd.addColorStop(0.18, "rgba(255,255,255,0.85)");
-    grd.addColorStop(0.5, "rgba(255,255,255,0.25)");
-    grd.addColorStop(1, "rgba(255,255,255,0)");
-    g.fillStyle = grd;
-    g.fillRect(0, 0, s, s);
-    const t = new THREE.CanvasTexture(cv);
-    t.needsUpdate = true;
-    return t;
-  }
-  const GLOW = glowTexture();
-
-  function makeGlow(color, size, opacity) {
-    const sp = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: GLOW,
-        color,
-        transparent: true,
-        opacity,
-        depthWrite: false,
-        blending: THREE.NormalBlending,
-      })
-    );
-    sp.scale.setScalar(size);
-    return sp;
-  }
 
   // ── Far background starfield (always present, gives depth) ────────────────
   // Round soft points with a skewed size distribution (mostly faint pinpricks,
   // a few brighter stars with a soft halo) and a slow per-star twinkle.
   const starUniforms = { uTime: { value: 0 }, uPR: { value: 1 } };
   function makeStarfield() {
-    const count = lowPower ? 1100 : 2400;
+    const count = lowPower ? 700 : 1400;
     const pos = new Float32Array(count * 3);
     const col = new Float32Array(count * 3);
     const size = new Float32Array(count);
@@ -110,7 +73,7 @@ function createSpacefield() {
       pos[i * 3 + 2] = r * Math.sin(th) * rad;
       const tint = Math.random();
       const c = COL.white.clone().lerp(tint < 0.5 ? COL.lavender : COL.rose, Math.random() * 0.45);
-      const bright = Math.random() < 0.04;
+      const bright = Math.random() < 0.02;
       const b = bright ? 0.9 + Math.random() * 0.1 : 0.5 + Math.random() * 0.45;
       col[i * 3] = c.r * b;
       col[i * 3 + 1] = c.g * b;
@@ -135,7 +98,7 @@ function createSpacefield() {
         varying float vTwinkle;
         void main() {
           vColor = aColor;
-          vTwinkle = 0.72 + 0.28 * sin(uTime * (0.6 + fract(aPhase) * 0.9) + aPhase * 7.0);
+          vTwinkle = 0.85 + 0.15 * sin(uTime * (0.6 + fract(aPhase) * 0.9) + aPhase * 7.0);
           gl_PointSize = aSize * uPR;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }`,
@@ -156,374 +119,434 @@ function createSpacefield() {
     return new THREE.Points(g, m);
   }
 
-  // ── Orbit line with a comet-style trail ───────────────────────────────────
-  // The ring is faint everywhere and brightens just behind its orbiting body;
-  // `head` is that body's angle, updated each frame.
-  function makeOrbit(rx, rz, color, opacity, segments = 128) {
-    const pts = [];
-    const ts = new Float32Array(segments + 1);
-    for (let i = 0; i <= segments; i++) {
-      const t = (i / segments) * Math.PI * 2;
-      pts.push(new THREE.Vector3(Math.cos(t) * rx, 0, Math.sin(t) * rz));
-      ts[i] = t;
-    }
-    const geo = new THREE.BufferGeometry().setFromPoints(pts);
-    geo.setAttribute("aT", new THREE.BufferAttribute(ts, 1));
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: color.clone() },
-        uOpacity: { value: opacity },
-        uHead: { value: 0 },
-      },
-      vertexShader: `
-        attribute float aT;
-        varying float vT;
-        void main() {
-          vT = aT;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }`,
-      fragmentShader: `
-        uniform vec3 uColor;
-        uniform float uOpacity;
-        uniform float uHead;
-        varying float vT;
-        void main() {
-          float behind = mod(uHead - vT, 6.2831853) / 6.2831853;
-          float trail = pow(1.0 - behind, 6.0);
-          gl_FragColor = vec4(uColor, min(uOpacity * (0.45 + 2.4 * trail), 0.62));
-        }`,
+  // ── Outlined Earth ───────────────────────────────────────────────────────
+  // Land comes from Natural Earth's 1:50m land polygons (world-atlas, loaded on
+  // demand): their outlines become coastline lines, and the same polygons are
+  // painted into a land/water texture so land reads lighter than the ocean. A
+  // faint 15° graticule sits on top. The sun lights one hemisphere and everything
+  // dims across the terminator (the sun is placed relative to the satellite, see
+  // propagate()). An invisible depth occluder hides the far side. North is +y and
+  // the map's east runs toward +z, so spinning about +y turns Earth eastward.
+  const EARTH_R = 11;
+  const SUN_DIR = new THREE.Vector3(-0.35, 0.3, 0.88).normalize();
+
+  // These shaders write colour straight to the screen, but THREE.Color("#hex") converts to
+  // linear light (much darker). This keeps a hex value exactly as it should appear.
+  const screenColor = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    return new THREE.Color().setRGB((n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, THREE.LinearSRGBColorSpace);
+  };
+
+  // lat/lon (radians) → point on a sphere of radius r in Earth's own frame.
+  const surfacePoint = (lat, lon, r, out) => {
+    const ring = Math.cos(lat);
+    out.push(-ring * Math.cos(lon) * r, Math.sin(lat) * r, ring * Math.sin(lon) * r);
+  };
+
+  const LINE_VERT = `
+    uniform vec3 uSun;
+    varying float vLit;
+    varying float vFacing;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vec3 n = normalize(wp.xyz);
+      vLit = dot(n, uSun);
+      vec4 mv = viewMatrix * wp;
+      vFacing = dot(normalize(mat3(viewMatrix) * n), normalize(-mv.xyz));
+      gl_Position = projectionMatrix * mv;
+    }`;
+
+  const LINE_FRAG = `
+    uniform vec3 uColor;
+    uniform float uOpacity;
+    varying float vLit;
+    varying float vFacing;
+    void main() {
+      if (vFacing <= 0.0) discard;
+      float day = smoothstep(-0.18, 0.28, vLit);
+      float limb = smoothstep(0.0, 0.4, vFacing);
+      gl_FragColor = vec4(uColor, uOpacity * mix(0.38, 1.0, day) * mix(0.18, 1.0, limb));
+    }`;
+
+  function lineMaterial(color, opacity) {
+    return new THREE.ShaderMaterial({
+      uniforms: { uSun: { value: SUN_DIR }, uColor: { value: color }, uOpacity: { value: opacity } },
+      vertexShader: LINE_VERT,
+      fragmentShader: LINE_FRAG,
       transparent: true,
       depthWrite: false,
     });
-    return { line: new THREE.Line(geo, mat), uniforms: mat.uniforms };
   }
 
-  // ── Dotted Earth ─────────────────────────────────────────────────────────
-  // Real continents and islands: dots sit in evenly spaced latitude rows, and
-  // each candidate is kept only where an equirectangular land/water mask says
-  // "land". Dots are round and view-shaded (dim toward the limb, softly lit from
-  // the upper left) so the globe reads as a sphere. The body is a dark core with
-  // a pink fresnel rim, wrapped in a thin atmosphere shell; an invisible depth
-  // occluder hides back-hemisphere dots and orbit segments behind the globe.
-  const EARTH_R = 11;
-  const EARTH_TILT = -0.35;
-  const EARTH_MASK_URL = import.meta.env.BASE_URL + "assets/background/earth-water.png";
+  // Natural Earth cuts polygons at the antimeridian and the south pole; those edges aren't coast.
+  const isCutEdge = (a, b) =>
+    (Math.abs(a[0]) > 179.999 && Math.abs(b[0]) > 179.999) || (a[1] < -89.999 && b[1] < -89.999);
 
-  const FRESNEL_VERT = `
-    varying vec3 vN;
-    varying vec3 vV;
-    void main() {
-      vec4 mv = modelViewMatrix * vec4(position, 1.0);
-      vN = normalize(normalMatrix * normal);
-      vV = normalize(-mv.xyz);
-      gl_Position = projectionMatrix * mv;
-    }`;
+  async function loadLand() {
+    const [{ default: topology }, { feature, mesh }] = await Promise.all([
+      import("world-atlas/land-50m.json"),
+      import("topojson-client"),
+    ]);
+    return {
+      polygons: feature(topology, topology.objects.land),
+      coast: mesh(topology, topology.objects.land),
+    };
+  }
 
-  const DOT_VERT = `
-    attribute vec3 aColor;
-    uniform float uSize;
-    uniform float uScale;
-    uniform float uMaxSize;
-    varying vec3 vColor;
-    varying float vFacing;
-    varying float vLight;
-    void main() {
-      vec4 mv = modelViewMatrix * vec4(position, 1.0);
-      vec3 n = normalize(normalMatrix * position);
-      vFacing = dot(n, normalize(-mv.xyz));
-      vLight = max(dot(n, normalize(vec3(-0.45, 0.55, 0.7))), 0.0);
-      vColor = aColor;
-      gl_PointSize = min(uSize * uScale / -mv.z, uMaxSize);
-      gl_Position = projectionMatrix * mv;
-    }`;
-
-  const DOT_FRAG = `
-    uniform float uOpacity;
-    varying vec3 vColor;
-    varying float vFacing;
-    varying float vLight;
-    void main() {
-      if (vFacing <= 0.0) discard;
-      float d = length(gl_PointCoord - 0.5);
-      float disc = 1.0 - smoothstep(0.28, 0.5, d);
-      float limb = smoothstep(0.0, 0.45, vFacing);
-      float a = disc * uOpacity * mix(0.06, 1.0, limb);
-      if (a < 0.01) discard;
-      gl_FragColor = vec4(vColor * mix(0.5, 1.08, vLight), a);
-    }`;
+  // Paint the land polygons into an equirectangular mask (white = land).
+  function landTexture(polygons) {
+    const w = lowPower ? 2048 : 4096;
+    const h = w / 2;
+    const cv = document.createElement("canvas");
+    cv.width = w;
+    cv.height = h;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = "#fff";
+    ctx.beginPath();
+    for (const f of polygons.features) {
+      const polys = f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates;
+      for (const rings of polys) {
+        for (const ring of rings) {
+          ring.forEach(([lon, lat], k) => {
+            const x = ((lon + 180) / 360) * w;
+            const y = ((90 - lat) / 180) * h;
+            if (k === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.closePath();
+        }
+      }
+    }
+    ctx.fill("evenodd");
+    const tex = new THREE.CanvasTexture(cv);
+    // No mipmaps: the longitude seam in the shader would otherwise show as a line.
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    return tex;
+  }
 
   function makeEarth() {
     const group = new THREE.Group();
 
-    // Invisible occluder: writes depth only, so back-side land dots are hidden.
+    // Invisible occluder: writes depth only, so far-side lines stay hidden.
     const occluder = new THREE.Mesh(
-      new THREE.SphereGeometry(EARTH_R * 0.985, 64, 48),
+      new THREE.SphereGeometry(EARTH_R * 0.995, 96, 64),
       new THREE.MeshBasicMaterial({ colorWrite: false })
     );
     group.add(occluder);
 
-    // Globe body: dark navy core that brightens to a soft pink rim at the limb.
+    // Surface: ocean deep navy, land a lighter muted plum, both lifted on the day side,
+    // with a pink rim at the limb. Land/water comes from a texture filled in once data loads.
+    const landUniform = { value: null };
     const body = new THREE.Mesh(
-      new THREE.SphereGeometry(EARTH_R * 0.99, 64, 48),
+      new THREE.SphereGeometry(EARTH_R * 0.998, 96, 64),
       new THREE.ShaderMaterial({
         uniforms: {
-          uCore: { value: new THREE.Color("#0b1020") },
-          uRim: { value: COL.pink.clone().lerp(COL.lavender, 0.35) },
+          uSun: { value: SUN_DIR },
+          uNight: { value: screenColor("#070b16") },
+          uDay: { value: screenColor("#0f1a32") },
+          uLandNight: { value: screenColor("#1b1826") },
+          uLandDay: { value: screenColor("#4a3f58") },
+          uRim: { value: COL.pink.clone().lerp(COL.white, 0.2) },
+          uLand: landUniform,
+          uHasLand: { value: 0 },
         },
-        vertexShader: FRESNEL_VERT,
-        fragmentShader: `
-          uniform vec3 uCore;
-          uniform vec3 uRim;
+        vertexShader: `
           varying vec3 vN;
           varying vec3 vV;
+          varying vec3 vWorldN;
+          varying vec3 vObj;
           void main() {
+            vObj = normalize(position);
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldN = normalize(wp.xyz);
+            vec4 mv = viewMatrix * wp;
+            vN = normalize(mat3(viewMatrix) * vWorldN);
+            vV = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }`,
+        fragmentShader: `
+          uniform vec3 uSun;
+          uniform vec3 uNight;
+          uniform vec3 uDay;
+          uniform vec3 uLandNight;
+          uniform vec3 uLandDay;
+          uniform vec3 uRim;
+          uniform sampler2D uLand;
+          uniform float uHasLand;
+          varying vec3 vN;
+          varying vec3 vV;
+          varying vec3 vWorldN;
+          varying vec3 vObj;
+          void main() {
+            // Same lat/lon convention as surfacePoint(): lon = atan(z, -x).
+            float lat = asin(clamp(vObj.y, -1.0, 1.0));
+            float lon = atan(vObj.z, -vObj.x);
+            vec2 uv = vec2((lon + 3.14159265) / 6.28318531, 0.5 + lat / 3.14159265);
+            float land = uHasLand * texture2D(uLand, uv).r;
+            float lit = dot(vWorldN, uSun);
+            float day = smoothstep(-0.18, 0.4, lit);
+            vec3 col = mix(mix(uNight, uDay, day), mix(uLandNight, uLandDay, day), land);
             float rim = pow(1.0 - clamp(dot(vN, vV), 0.0, 1.0), 3.0);
-            gl_FragColor = vec4(mix(uCore, uRim * 0.42, rim), mix(0.36, 0.42, rim));
+            col = mix(col, uRim * 0.5, rim * mix(0.25, 1.0, day));
+            gl_FragColor = vec4(col, 0.94);
           }`,
         transparent: true,
         depthWrite: false,
       })
     );
-    group.add(body);
+    body.renderOrder = 1;
 
-    // Thin atmosphere: a back-faced shell that glows brightest right at the limb
-    // and fades out within ~5% of the radius.
+    // Atmosphere: a back-faced shell glowing at the limb, brighter on the sunlit side.
     const atmosphere = new THREE.Mesh(
-      new THREE.SphereGeometry(EARTH_R * 1.05, 64, 48),
+      new THREE.SphereGeometry(EARTH_R * 1.045, 96, 64),
       new THREE.ShaderMaterial({
-        uniforms: { uColor: { value: COL.lavender.clone().lerp(COL.rose, 0.5) } },
-        vertexShader: FRESNEL_VERT,
+        uniforms: { uSun: { value: SUN_DIR }, uColor: { value: COL.pink.clone().lerp(COL.white, 0.35) } },
+        vertexShader: `
+          varying vec3 vN;
+          varying vec3 vV;
+          varying vec3 vWorldN;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldN = normalize(wp.xyz);
+            vec4 mv = viewMatrix * wp;
+            vN = normalize(mat3(viewMatrix) * vWorldN);
+            vV = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }`,
         fragmentShader: `
+          uniform vec3 uSun;
           uniform vec3 uColor;
           varying vec3 vN;
           varying vec3 vV;
+          varying vec3 vWorldN;
           void main() {
-            float g = smoothstep(0.0, 0.3, abs(dot(vN, vV)));
-            gl_FragColor = vec4(uColor, pow(g, 2.2) * 0.13);
+            float g = smoothstep(0.0, 0.32, abs(dot(vN, vV)));
+            float day = smoothstep(-0.3, 0.5, dot(vWorldN, uSun));
+            gl_FragColor = vec4(uColor, pow(g, 2.0) * mix(0.05, 0.2, day));
           }`,
         side: THREE.BackSide,
         transparent: true,
         depthWrite: false,
       })
     );
+    atmosphere.renderOrder = 2;
     group.add(atmosphere);
 
-    // Faint wide glow so the globe sits in a little light rather than on flat black.
-    const halo = makeGlow(COL.lavender.clone().lerp(COL.rose, 0.4), EARTH_R * 3.2, 0.12);
-    group.add(halo);
-
-    // Axial tilt, then spin about the tilted axis.
-    const tilt = new THREE.Group();
-    tilt.rotation.z = EARTH_TILT;
+    // Everything fixed to the ground rotates with `spin`.
     const spin = new THREE.Group();
-    tilt.add(spin);
-    group.add(tilt);
+    group.add(spin);
+    spin.add(body);
 
-    const dotUniforms = {
-      uSize: { value: lowPower ? 0.23 : 0.18 },
-      uScale: { value: 450 },
-      uMaxSize: { value: 12 },
-      uOpacity: { value: 0.95 },
-    };
-
-    const earthObj = { group, spin, dots: null, dotUniforms, sats: [] };
-
-    // Sample the land mask and dot the continents (async — mask is a local PNG).
-    const img = new Image();
-    img.onload = () => {
-      const mw = img.naturalWidth;
-      const mh = img.naturalHeight;
-      const cv = document.createElement("canvas");
-      cv.width = mw;
-      cv.height = mh;
-      const mctx = cv.getContext("2d", { willReadFrequently: true });
-      mctx.drawImage(img, 0, 0);
-      const data = mctx.getImageData(0, 0, mw, mh).data;
-      const isLand = (lon, lat) => {
-        const u = (lon + Math.PI) / (2 * Math.PI);
-        const v = 0.5 - lat / Math.PI;
-        const px = clamp(Math.floor(u * mw), 0, mw - 1);
-        const py = clamp(Math.floor(v * mh), 0, mh - 1);
-        const i = (py * mw + px) * 4;
-        return (data[i] + data[i + 1] + data[i + 2]) / 3 < 110; // land = dark
-      };
-
-      // Evenly spaced latitude rows (alternate rows offset half a step) give a
-      // clean dot-matrix look without the pole spirals of a Fibonacci lattice.
-      const step = lowPower ? 0.028 : 0.018;
-      const rows = Math.round(Math.PI / step);
-      const pos = [];
-      const col = [];
-      for (let r = 1; r < rows; r++) {
-        const lat = -Math.PI / 2 + (r / rows) * Math.PI;
-        const ring = Math.cos(lat);
-        const count = Math.max(1, Math.round((2 * Math.PI * ring) / step));
-        const offset = (r % 2) * 0.5;
-        for (let k = 0; k < count; k++) {
-          const lon = -Math.PI + ((k + offset) / count) * Math.PI * 2;
-          if (!isLand(lon, lat)) continue;
-          // x is negated so east runs to the viewer's right (+x, +z gave a mirror-image map);
-          // longitude 90°E still faces +z, so the same side of the globe faces the camera.
-          pos.push(-ring * Math.cos(lon) * EARTH_R, Math.sin(lat) * EARTH_R, ring * Math.sin(lon) * EARTH_R);
-          // Soft white land with a faint warm tint; ice caps a touch brighter.
-          const ice = Math.abs(lat) > 1.2 ? 0.25 : 0;
-          const c = COL.white.clone().lerp(COL.pink, 0.14 + Math.random() * 0.12 - ice * 0.14);
-          const b = 0.72 + Math.random() * 0.2 + ice * 0.12;
-          col.push(c.r * b, c.g * b, c.b * b);
-        }
+    // Graticule every 15°, built from short arcs so it hugs the sphere.
+    const grid = [];
+    const step = Math.PI / 90;
+    for (let latDeg = -75; latDeg <= 75; latDeg += 15) {
+      const lat = (latDeg * Math.PI) / 180;
+      for (let lon = -Math.PI; lon < Math.PI; lon += step) {
+        surfacePoint(lat, lon, EARTH_R * 1.001, grid);
+        surfacePoint(lat, lon + step, EARTH_R * 1.001, grid);
       }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
-      g.setAttribute("aColor", new THREE.BufferAttribute(new Float32Array(col), 3));
-      const m = new THREE.ShaderMaterial({
-        uniforms: dotUniforms,
-        vertexShader: DOT_VERT,
-        fragmentShader: DOT_FRAG,
-        transparent: true,
-        depthWrite: false,
-      });
-      earthObj.dots = new THREE.Points(g, m);
-      spin.add(earthObj.dots);
-    };
-    img.src = EARTH_MASK_URL;
-
-    // A couple of inclined satellite orbits with travelling dots.
-    const sats = earthObj.sats;
-    const orbitDefs = [
-      { r: EARTH_R * 1.5, rx: 0.5, rz: 0.3, col: COL.gray, op: 0.16 },
-      { r: EARTH_R * 1.9, rx: -0.9, rz: 0.6, col: COL.pink, op: 0.13 },
-    ];
-    for (const od of orbitDefs) {
-      const pivot = new THREE.Group();
-      pivot.rotation.set(od.rx, 0, od.rz);
-      const orbit = makeOrbit(od.r, od.r, od.col, od.op, 160);
-      pivot.add(orbit.line);
-      const sat = makeGlow(COL.rose, 1.1, 0.95);
-      pivot.add(sat);
-      group.add(pivot);
-      sats.push({ sat, orbit: orbit.uniforms, r: od.r, speed: 0.25 + Math.random() * 0.2, phase: Math.random() * 6.28 });
     }
+    for (let lonDeg = -180; lonDeg < 180; lonDeg += 15) {
+      const lon = (lonDeg * Math.PI) / 180;
+      for (let lat = -Math.PI / 2; lat < Math.PI / 2 - 1e-6; lat += step) {
+        surfacePoint(lat, lon, EARTH_R * 1.001, grid);
+        surfacePoint(lat + step, lon, EARTH_R * 1.001, grid);
+      }
+    }
+    const gridGeo = new THREE.BufferGeometry();
+    gridGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(grid), 3));
+    // Lines draw after the translucent ocean, or the ocean would veil them.
+    const gridLines = new THREE.LineSegments(gridGeo, lineMaterial(COL.gray.clone(), 0.09));
+    gridLines.renderOrder = 3;
+    spin.add(gridLines);
+
+    const earthObj = { group, spin, onReady: null };
+
+    // Coastlines and the land fill arrive together once the data chunk loads.
+    loadLand()
+      .then(({ polygons, coast }) => {
+        landUniform.value = landTexture(polygons);
+        body.material.uniforms.uHasLand.value = 1;
+
+        const pos = [];
+        const d2r = Math.PI / 180;
+        for (const line of coast.coordinates) {
+          for (let k = 1; k < line.length; k++) {
+            const a = line[k - 1];
+            const b = line[k];
+            if (isCutEdge(a, b)) continue;
+            surfacePoint(a[1] * d2r, a[0] * d2r, EARTH_R * 1.002, pos);
+            surfacePoint(b[1] * d2r, b[0] * d2r, EARTH_R * 1.002, pos);
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
+        const coastLines = new THREE.LineSegments(g, lineMaterial(COL.rose.clone().lerp(COL.white, 0.45), 0.75));
+        coastLines.renderOrder = 4;
+        spin.add(coastLines);
+        earthObj.onReady?.();
+      })
+      .catch((error) => console.warn("Unable to load land outlines:", error));
 
     return earthObj;
   }
 
-  // ── A star system: glowing star + inclined orbit rings + revolving planet dots ─
-  // Everything is dots/glow sprites: a soft star glow with a crisp core, and
-  // small planet dots travelling along faint elliptical orbit rings.
-  function makeSystem(center, opt) {
-    const group = new THREE.Group();
-    group.position.copy(center);
-
-    const corona = makeGlow(opt.starColor.clone().lerp(COL.white, 0.55), opt.starSize * 1.5, 0.14);
-    group.add(corona);
-    const star = makeGlow(opt.starColor, opt.starSize, 0.85);
-    group.add(star);
-    // Crisp hot core so the star reads as a point of light, not a soft blob.
-    const core = makeGlow(COL.white.clone().lerp(opt.starColor, 0.3), opt.starSize * 0.42, 1.0);
-    group.add(core);
-
-    const planets = [];
-    for (let k = 0; k < opt.rings; k++) {
-      const rad = opt.r0 + k * opt.dr;
-      const ecc = 0.9 + Math.random() * 0.08;
-      const pivot = new THREE.Group();
-      pivot.rotation.set(opt.incline + k * 0.12, Math.random() * 6.28, opt.tilt);
-      const orbit = makeOrbit(rad, rad * ecc, opt.ringColor || COL.gray, opt.ringOpacity || 0.16);
-      pivot.add(orbit.line);
-      const pColor = k % 2 ? COL.lavender : COL.rose;
-      const planet = makeGlow(pColor, opt.planetSize * (0.8 + Math.random() * 0.5), 0.95);
-      // Crisp centre so each planet reads as a body, not just a soft blob.
-      planet.add(makeGlow(COL.white.clone().lerp(pColor, 0.4), 0.32, 1.0));
-      pivot.add(planet);
-      group.add(pivot);
-      planets.push({
-        planet,
-        orbit: orbit.uniforms,
-        rad,
-        ecc,
-        speed: (opt.baseSpeed * 6) / (rad + 4),
-        phase: Math.random() * 6.28,
-      });
-    }
-    return { group, star, corona, planets, starSize: opt.starSize, pulse: Math.random() * 6.28 };
-  }
-
   // ── Build the world ──────────────────────────────────────────────────────
-  // Everything is dots/glow sprites/lines — no lit materials, so no lights.
+  // The camera is a satellite riding an orbit around Earth while Earth turns beneath
+  // it, both sped up by WARP. Orbit maths happen in Earth's equatorial frame (axis +y);
+  // the whole Earth + orbit system is then tilted 23.44° so the axis leans on screen
+  // like the real one, and the camera keeps the scene's +y as "up". The same orbit
+  // feeds the top-bar readouts, and the hidden orbit control can retarget it.
   const starfield = makeStarfield();
   scene.add(starfield);
 
   const earth = makeEarth();
   scene.add(earth.group);
+  // With reduced motion there is no render loop, so draw again once the coastlines exist.
+  earth.onReady = () => prefersReducedMotion && renderFrame(0);
 
-  // Star systems scattered in a loose cluster ahead of and below Earth. The
-  // first one is the hero — the camera flies into it at full scroll depth.
-  const heroPos = new THREE.Vector3(0, -30, -150);
-  const systemDefs = [
-    { center: heroPos, starColor: COL.rose, starSize: 6, rings: 4, r0: 11, dr: 7, incline: 0.42, tilt: 0.18, planetSize: 2.6, baseSpeed: 0.5, ringColor: COL.pink, ringOpacity: 0.32 },
-    { center: new THREE.Vector3(-54, -14, -108), starColor: COL.lavender, starSize: 5, rings: 3, r0: 7, dr: 5, incline: -0.7, tilt: 0.5, planetSize: 1.4, baseSpeed: 0.6 },
-    { center: new THREE.Vector3(44, -40, -168), starColor: COL.pink, starSize: 6, rings: 3, r0: 8, dr: 6, incline: 0.9, tilt: -0.4, planetSize: 1.6, baseSpeed: 0.45 },
-    { center: new THREE.Vector3(-26, -54, -186), starColor: COL.white, starSize: 4, rings: 2, r0: 6, dr: 5, incline: 0.3, tilt: 0.8, planetSize: 1.2, baseSpeed: 0.7 },
-    { center: new THREE.Vector3(30, -12, -210), starColor: COL.rose, starSize: 5, rings: 2, r0: 7, dr: 6, incline: -0.5, tilt: -0.6, planetSize: 1.3, baseSpeed: 0.55 },
-    { center: new THREE.Vector3(-60, -34, -150), starColor: COL.lavender, starSize: 4, rings: 2, r0: 6, dr: 5, incline: 0.6, tilt: 0.3, planetSize: 1.1, baseSpeed: 0.6 },
+  const MU = 398600.4418; // km³/s², Earth's gravitational parameter
+  const EARTH_KM = 6371; // mean radius
+  const OMEGA_E = 7.2921159e-5; // rad/s, sidereal rotation rate
+  const AXIAL_TILT = (23.44 * Math.PI) / 180;
+  const WARP = 30; // sim seconds per real second
+  const KM_TO_SCENE = EARTH_R / EARTH_KM;
+
+  // Orbit classes the control steps through (typical altitudes; GEO is the geostationary belt).
+  const REGIMES = [
+    { name: "VLEO", altKm: 300, e: 0.0005 },
+    { name: "LEO", altKm: 550, e: 0.001 },
+    { name: "MEO", altKm: 10400, e: 0.02 },
+    { name: "GEO", altKm: 35786, e: 0.0002 },
   ];
-  const systems = systemDefs.map((d) => {
-    const s = makeSystem(d.center, d);
-    scene.add(s.group);
-    return s;
-  });
+  const START_REGIME = 2;
 
-  // Faint nebula haze for colour depth in the systems region.
-  for (const nb of [
-    { p: new THREE.Vector3(0, -30, -150), c: COL.lavender, s: 230, o: 0.05 },
-    { p: new THREE.Vector3(30, -20, -110), c: COL.pink, s: 180, o: 0.05 },
-  ]) {
-    scene.add(makeGlow(nb.c, nb.s, nb.o).translateX(nb.p.x).translateY(nb.p.y).translateZ(nb.p.z));
+  // Target orbit (what the control asks for) and the current one easing toward it.
+  const target = {
+    a: EARTH_KM + REGIMES[START_REGIME].altKm,
+    e: REGIMES[START_REGIME].e,
+    inc: (51.6 * Math.PI) / 180,
+  };
+  const orbit = { ...target, raan: 0, argp: 0 };
+  let meanAnomaly = 0;
+  let earthAngle = 0;
+
+  const sat = {
+    eqPos: new THREE.Vector3(), // equatorial frame
+    pos: new THREE.Vector3(), // scene frame
+    normal: new THREE.Vector3(),
+    rKm: 0,
+    speed: 0,
+    lat: 0,
+    lon: 0,
+  };
+  const _q = new THREE.Quaternion();
+  const _axisX = new THREE.Vector3(1, 0, 0);
+  const _axisY = new THREE.Vector3(0, 1, 0);
+  const _local = new THREE.Vector3();
+  const tiltQ = new THREE.Quaternion();
+
+  // Place the satellite from the current orbit elements, meanAnomaly and earthAngle.
+  function place() {
+    // Kepler: mean anomaly → eccentric anomaly (Newton) → true anomaly and radius.
+    const M = meanAnomaly;
+    let E = M;
+    for (let i = 0; i < 6; i++) E -= (E - orbit.e * Math.sin(E) - M) / (1 - orbit.e * Math.cos(E));
+    const nu = 2 * Math.atan2(Math.sqrt(1 + orbit.e) * Math.sin(E / 2), Math.sqrt(1 - orbit.e) * Math.cos(E / 2));
+    sat.rKm = orbit.a * (1 - orbit.e * Math.cos(E));
+    sat.speed = Math.sqrt(MU * (2 / sat.rKm - 1 / orbit.a)); // vis-viva
+    const u = orbit.argp + nu; // argument of latitude
+
+    // Equatorial inertial frame: orbit point, tilted about the node line, then turned by RAAN.
+    sat.eqPos.set(-Math.cos(u), 0, Math.sin(u)).multiplyScalar(sat.rKm * KM_TO_SCENE);
+    _q.setFromAxisAngle(_axisX, orbit.inc);
+    sat.eqPos.applyQuaternion(_q);
+    sat.normal.set(0, 1, 0).applyQuaternion(_q);
+    _q.setFromAxisAngle(_axisY, orbit.raan);
+    sat.eqPos.applyQuaternion(_q);
+    sat.normal.applyQuaternion(_q);
+
+    // Earth-fixed frame: undo Earth's rotation angle, then read latitude/longitude.
+    earth.spin.rotation.y = earthAngle;
+    _local.copy(sat.eqPos).applyAxisAngle(_axisY, -earthAngle);
+    sat.lat = Math.asin(_local.y / _local.length());
+    sat.lon = Math.atan2(_local.z, -_local.x);
+
+    // Scene frame: apply the axial tilt.
+    sat.pos.copy(sat.eqPos).applyQuaternion(tiltQ);
+    sat.normal.applyQuaternion(tiltQ);
+
+    // Keep the sun a little behind and beside the satellite, so the face we see stays mostly
+    // lit and the day/night line always crosses part of the globe.
+    SUN_DIR.copy(sat.pos).normalize().applyAxisAngle(sat.normal, -0.75);
+    SUN_DIR.addScaledVector(sat.normal, 0.35).normalize();
   }
 
-  // ── Scroll-driven camera journey (keyframes) ─────────────────────────────
-  // Recomputed on resize so the framing adapts to portrait/landscape.
-  let journey = [];
-  function buildJourney(aspect) {
-    // On portrait screens pull the off-centre framing in so Earth stays visible.
-    const k = clamp(aspect, 0.55, 1.8);
-    const wide = (aspect - 1) * 0; // reserved for future tuning
-    // Monotonic forward arc: start with Earth on the right, rise up and over it
-    // while pitching down to reveal the star field below, then descend into the
-    // hero system. No backward motion, so Earth recedes once and never re-grows.
-    journey = [
-      { p: 0.0, pos: new THREE.Vector3(2, 4, 48), tgt: new THREE.Vector3(-19 * k, 2, 2), fov: 46 },
-      { p: 0.34, pos: new THREE.Vector3(3, 24, 22), tgt: new THREE.Vector3(0, -6, -30), fov: 52 },
-      { p: 0.66, pos: new THREE.Vector3(2, 4, -32), tgt: new THREE.Vector3(0, -26, -104), fov: 55 },
-      {
-        p: 1.0,
-        pos: new THREE.Vector3(heroPos.x - 2, heroPos.y + 11, heroPos.z + 31),
-        tgt: heroPos.clone(),
-        fov: 52,
-      },
-    ];
-    void wide;
+  // Start every visit directly above Indonesia (2°S, 118°E): pick the argument of perigee
+  // that puts the satellite at that latitude, then turn the orbit plane (RAAN) so the
+  // longitude lines up. The tilt is about that first line of sight, so the axis leans in
+  // the screen plane and Indonesia first appears rotated by the axial tilt.
+  const START = { lat: (-2 * Math.PI) / 180, lon: (118 * Math.PI) / 180 };
+  orbit.argp = Math.asin(-Math.sin(START.lat) / Math.sin(orbit.inc));
+  place();
+  orbit.raan = START.lon - sat.lon;
+  place();
+  tiltQ.setFromAxisAngle(sat.eqPos.clone().normalize(), -AXIAL_TILT);
+  earth.group.quaternion.copy(tiltQ);
+  place();
+
+  // Advance the sim by dt real seconds, easing the orbit toward its target.
+  function step(dt) {
+    const ease = Math.min(1, dt * 2.2);
+    orbit.a = Math.exp(Math.log(orbit.a) + (Math.log(target.a) - Math.log(orbit.a)) * ease);
+    orbit.e += (target.e - orbit.e) * ease;
+    orbit.inc += (target.inc - orbit.inc) * ease;
+    const simDt = dt * WARP;
+    meanAnomaly = (meanAnomaly + Math.sqrt(MU / orbit.a ** 3) * simDt) % (Math.PI * 2);
+    earthAngle = (earthAngle + OMEGA_E * simDt) % (Math.PI * 2);
+    place();
   }
 
-  const basePos = new THREE.Vector3();
-  const baseTgt = new THREE.Vector3();
-  let baseFov = 46;
-  function sampleJourney(p) {
-    p = clamp(p, 0, 1);
-    let a = journey[0];
-    let b = journey[journey.length - 1];
-    for (let i = 0; i < journey.length - 1; i++) {
-      if (p >= journey[i].p && p <= journey[i + 1].p) {
-        a = journey[i];
-        b = journey[i + 1];
-        break;
-      }
-    }
-    const span = Math.max(1e-5, b.p - a.p);
-    const t = smooth(clamp((p - a.p) / span, 0, 1));
-    basePos.lerpVectors(a.pos, b.pos, t);
-    baseTgt.lerpVectors(a.tgt, b.tgt, t);
-    baseFov = lerp(a.fov, b.fov, t);
+  // Top-bar readouts, refreshed a few times a second.
+  const readouts = {
+    lat: document.getElementById("tm-lat"),
+    lon: document.getElementById("tm-lon"),
+    alt: document.getElementById("tm-alt"),
+    vel: document.getElementById("tm-vel"),
+    ecc: document.getElementById("tm-ecc"),
+    period: document.getElementById("tm-period"),
+  };
+  const deg = (rad) => (rad * 180) / Math.PI;
+  function writeTelemetry() {
+    if (!readouts.lat) return;
+    const lat = deg(sat.lat);
+    const lon = deg(sat.lon);
+    readouts.lat.textContent = `${Math.abs(lat).toFixed(2).padStart(5, "0")}°${lat >= 0 ? "N" : "S"}`;
+    readouts.lon.textContent = `${Math.abs(lon).toFixed(2).padStart(6, "0")}°${lon >= 0 ? "E" : "W"}`;
+    readouts.alt.textContent = Math.round(sat.rKm - EARTH_KM).toLocaleString("en-US");
+    readouts.vel.textContent = sat.speed.toFixed(3);
+    if (readouts.ecc) readouts.ecc.textContent = orbit.e < 0.01 ? orbit.e.toFixed(4) : orbit.e.toFixed(2);
+    if (readouts.period) readouts.period.textContent = ((2 * Math.PI) / Math.sqrt(MU / orbit.a ** 3) / 3600).toFixed(1);
+  }
+
+  // Framing: keep Earth's upper limb at the same height on screen at any altitude, so low
+  // orbits look along the horizon and high ones see a small globe. Earth sits right of
+  // centre on wide screens when there is room to.
+  let aspectNow = 1;
+  function framing() {
+    const alpha = Math.asin(Math.min(0.999, EARTH_KM / sat.rKm)); // Earth's angular radius
+    const wide = clamp((aspectNow - 0.7) / 0.9, 0, 1);
+    const high = clamp((sat.rKm / EARTH_KM - 1.4) / 1.0, 0, 1);
+    return {
+      // A small, distant Earth only shifts as far as keeps it fully on screen.
+      yaw: Math.min(0.5, alpha * 1.1 + 0.12) * wide * high,
+      pitch: alpha - (aspectNow < 0.9 ? 0.17 : 0.227),
+    };
   }
 
   // ── State ────────────────────────────────────────────────────────────────
@@ -532,100 +555,69 @@ function createSpacefield() {
   let running = true;
   let lastTime = 0;
   let elapsed = 0;
+  let lastReadout = 0;
 
-  let depthTarget = 0;
-  let depthS = 0;
-
-  // Smoothed pointer, used to orbit the camera at every depth.
+  // Smoothed pointer, used for the parallax.
   const ptr = { x: 0, y: 0, tx: 0, ty: 0 };
-
-  const _off = new THREE.Vector3();
-  const _sph = new THREE.Spherical();
-  const _tgt = new THREE.Vector3();
-
-  // Verification hook: visiting with ?depth=0.5 (0..1) freezes the camera
-  // journey at that point, so each stage can be screenshot without scrolling.
-  const _params = new URLSearchParams(location.search);
-  const _forceRaw = _params.get("depth");
-  const forceDepth = _forceRaw != null ? clamp(parseFloat(_forceRaw) || 0, 0, 1) : null;
-
-  function measureDepth() {
-    if (forceDepth != null) {
-      depthTarget = forceDepth;
-      return;
-    }
-    const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-    depthTarget = clamp(window.scrollY / max, 0, 1);
-  }
+  const _up = new THREE.Vector3(0, 1, 0);
+  const _dir = new THREE.Vector3();
 
   function resize() {
     width = window.innerWidth;
     height = window.innerHeight;
     renderer.setSize(width, height, false);
-    // Earth dot size is in world units; this maps it to drawing-buffer pixels.
-    const pr = renderer.getPixelRatio();
-    earth.dotUniforms.uScale.value = (height * pr) / 2;
-    earth.dotUniforms.uMaxSize.value = 6 * pr;
-    starUniforms.uPR.value = pr;
+    starUniforms.uPR.value = renderer.getPixelRatio();
     camera.aspect = width / height;
-    buildJourney(camera.aspect);
+    aspectNow = camera.aspect;
+    camera.fov = 46;
     camera.updateProjectionMatrix();
-    measureDepth();
-    if (prefersReducedMotion) {
-      depthS = depthTarget;
-      renderFrame(0);
-    }
+    if (prefersReducedMotion) renderFrame(0);
   }
 
   // ── Per-frame composition ────────────────────────────────────────────────
   function renderFrame(dt) {
-    sampleJourney(depthS);
+    if (dt > 0) step(dt);
 
-    // Idle sway so the frame breathes even without input.
-    const swayX = Math.sin(elapsed * 0.00007) * 0.22;
-    const swayY = Math.cos(elapsed * 0.00009) * 0.14;
-    const yaw = (ptr.x + swayX) * 0.17;
-    const pitch = (ptr.y + swayY) * 0.11;
+    // Scene +y is "up" (the axis leans 23.44° from it). Near the scene's poles that
+    // breaks down, so fall back to the orbit normal there.
+    camera.position.copy(sat.pos);
+    _dir.copy(sat.pos).normalize();
+    _up.set(0, 1, 0);
+    if (Math.abs(_dir.y) > 0.97) _up.copy(sat.normal);
+    camera.up.copy(_up);
+    camera.lookAt(0, 0, 0);
+    const { yaw, pitch } = framing();
+    camera.rotateY(yaw - ptr.x * 0.03);
+    camera.rotateX(pitch - ptr.y * 0.02);
 
-    // Orbit the base camera position around the look target by the pointer.
-    _off.copy(basePos).sub(baseTgt);
-    _sph.setFromVector3(_off);
-    _sph.theta += yaw;
-    _sph.phi = clamp(_sph.phi - pitch, 0.18, Math.PI - 0.18);
-    _off.setFromSpherical(_sph);
-
-    camera.position.copy(baseTgt).add(_off);
-    // Drift the look target slightly with the pointer for extra parallax life.
-    _tgt.copy(baseTgt);
-    _tgt.x += (ptr.x + swayX) * 2.4;
-    _tgt.y += (ptr.y + swayY) * 1.6;
-    camera.lookAt(_tgt);
-    camera.fov = baseFov;
-    camera.updateProjectionMatrix();
-
-    // Animate world elements.
-    earth.spin.rotation.y = elapsed * 0.00004;
-    for (const s of earth.sats) {
-      const a = s.phase + elapsed * 0.001 * s.speed;
-      s.sat.position.set(Math.cos(a) * s.r, 0, Math.sin(a) * s.r);
-      s.orbit.uHead.value = a;
-    }
-    for (const sys of systems) {
-      for (const pl of sys.planets) {
-        const a = pl.phase + elapsed * 0.0006 * pl.speed;
-        pl.planet.position.set(Math.cos(a) * pl.rad, 0, Math.sin(a) * pl.rad * pl.ecc);
-        pl.orbit.uHead.value = a;
-      }
-      // Slow, shallow breathing so each star feels alive without flickering.
-      const breathe = 1 + Math.sin(elapsed * 0.0011 + sys.pulse) * 0.06;
-      sys.star.scale.setScalar(sys.starSize * breathe);
-      sys.corona.material.opacity = 0.14 * (0.85 + (breathe - 1) * 2.5);
-    }
     starUniforms.uTime.value = elapsed * 0.001;
-    starfield.rotation.y = elapsed * 0.000008;
+
+    if (elapsed - lastReadout > 250 || prefersReducedMotion) {
+      lastReadout = elapsed;
+      writeTelemetry();
+    }
 
     renderer.render(scene, camera);
   }
+
+  // Hidden orbit control (see initOrbitControl): retarget altitude class and inclination.
+  const orbitApi = {
+    regimes: REGIMES.map((r) => r.name),
+    regimeIndex: START_REGIME,
+    inclinationDeg: 51.6,
+    setOrbit({ regimeIndex = orbitApi.regimeIndex, inclinationDeg = orbitApi.inclinationDeg }) {
+      orbitApi.regimeIndex = regimeIndex;
+      orbitApi.inclinationDeg = inclinationDeg;
+      target.a = EARTH_KM + REGIMES[regimeIndex].altKm;
+      target.e = REGIMES[regimeIndex].e;
+      target.inc = (inclinationDeg * Math.PI) / 180;
+      if (prefersReducedMotion) {
+        Object.assign(orbit, target);
+        place();
+        renderFrame(0);
+      }
+    },
+  };
 
   function animate(now) {
     if (!running) return;
@@ -634,8 +626,6 @@ function createSpacefield() {
     lastTime = now;
     elapsed += dt * 1000;
 
-    if (forceDepth != null) depthS = forceDepth;
-    else depthS += (depthTarget - depthS) * Math.min(1, dt * 4.5);
     ptr.x += (ptr.tx - ptr.x) * Math.min(1, dt * 3.5);
     ptr.y += (ptr.ty - ptr.y) * Math.min(1, dt * 3.5);
 
@@ -647,18 +637,7 @@ function createSpacefield() {
   resize();
   window.addEventListener("resize", resize);
 
-  if (prefersReducedMotion) {
-    window.addEventListener(
-      "scroll",
-      () => {
-        measureDepth();
-        depthS = depthTarget;
-        renderFrame(0);
-      },
-      { passive: true }
-    );
-    return;
-  }
+  if (prefersReducedMotion) return orbitApi;
 
   window.addEventListener(
     "pointermove",
@@ -668,7 +647,6 @@ function createSpacefield() {
     },
     { passive: true }
   );
-  window.addEventListener("scroll", measureDepth, { passive: true });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       running = false;
@@ -680,6 +658,7 @@ function createSpacefield() {
   });
 
   requestAnimationFrame(animate);
+  return orbitApi;
 }
 
 function createSpacecraftScene() {
@@ -1142,13 +1121,239 @@ function initScrollSpy() {
   [hero, ...sections].filter(Boolean).forEach((section) => observer.observe(section));
 }
 
-createSpacefield();
+// Hero name: split into letters so they can rise in a staggered spring.
+function initHeroTitle() {
+  const title = document.getElementById("hero-title");
+  if (!title) return;
+  const text = title.textContent.trim();
+  title.setAttribute("aria-label", text);
+  title.innerHTML = [...text]
+    .map((char, i) => `<span class="char" aria-hidden="true" style="--c: ${i}">${char}</span>`)
+    .join("");
+  title.classList.add("is-split");
+}
+
+// Scroll progress line under the top bar, and the background dimming once the hero is gone.
+// (The orbit readouts in the top bar are written by createSpacefield.)
+function initTopbarTelemetry() {
+  const bar = document.getElementById("tm-progress");
+  const canvas = document.getElementById("spacefield");
+
+  let queued = false;
+  const update = () => {
+    queued = false;
+    const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    const progress = Math.min(1, Math.max(0, window.scrollY / max));
+    bar?.style.setProperty("--progress", progress.toFixed(4));
+    // Dim the background once the hero has scrolled away, so it never competes with content.
+    if (canvas) {
+      const away = Math.min(1, window.scrollY / (window.innerHeight * 0.85));
+      canvas.style.opacity = (0.9 - away * 0.55).toFixed(3);
+    }
+  };
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(update);
+    },
+    { passive: true }
+  );
+  window.addEventListener("resize", update);
+  update();
+}
+
+// Rolling number: one 0–9 strip per digit that springs to its value; other characters stay put.
+function setRollingNumber(el, text) {
+  const shape = text.replace(/\d/g, "0");
+  if (el.dataset.shape !== shape) {
+    el.dataset.shape = shape;
+    el.innerHTML = [...text]
+      .map((char) =>
+        /\d/.test(char)
+          ? `<span class="roll-col"><span class="roll-strip">${"0123456789".split("").map((d) => `<span>${d}</span>`).join("")}</span></span>`
+          : `<span>${char}</span>`
+      )
+      .join("");
+  }
+  [...text].forEach((char, i) => {
+    const strip = el.children[i]?.querySelector(".roll-strip");
+    if (strip) strip.style.setProperty("--d", char);
+  });
+}
+
+// Easter egg in the top bar: click the orbit readout to arm it, then drag sideways to change
+// inclination (0–180°) or up/down to step VLEO → LEO → MEO → GEO. Arrow keys work too.
+// The first click only arms it. It disarms after 1.2 s without a drag, or once you do
+// anything else; the chosen orbit stays.
+function initOrbitControl(api) {
+  const control = document.getElementById("tm-orbit");
+  const regimeEl = document.getElementById("tm-regime");
+  const incEl = document.getElementById("tm-inc");
+  if (!control || !regimeEl || !incEl || !api) return;
+
+  const SPRING = getComputedStyle(document.documentElement).getPropertyValue("--spring").trim() || "ease-out";
+  let regimeIndex = api.regimeIndex;
+  let inclination = api.inclinationDeg;
+  let idleTimer = null;
+  setRollingNumber(incEl, inclination.toFixed(1));
+
+  const describe = () =>
+    control.setAttribute("aria-label", `Orbit ${api.regimes[regimeIndex]}, inclination ${inclination.toFixed(1)} degrees`);
+
+  const disarm = () => {
+    control.classList.remove("is-active", "is-dragging");
+    control.setAttribute("aria-pressed", "false");
+    clearTimeout(idleTimer);
+  };
+  const keepAlive = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(disarm, 1200);
+  };
+  const arm = () => {
+    control.classList.add("is-active");
+    control.setAttribute("aria-pressed", "true");
+    keepAlive();
+  };
+
+  const showRegime = (direction) => {
+    // Every label already there leaves (several can be mid-slide after a quick swipe).
+    const leaving = [...regimeEl.children];
+    const next = document.createElement("span");
+    next.textContent = api.regimes[regimeIndex];
+    regimeEl.appendChild(next);
+    if (prefersReducedMotion) {
+      leaving.forEach((el) => el.remove());
+      return;
+    }
+    const timing = { duration: 520, easing: SPRING };
+    next.animate([{ transform: `translateY(${direction * 100}%)` }, { transform: "none" }], timing);
+    leaving.forEach((el) => {
+      el.getAnimations().forEach((animation) => animation.cancel());
+      el.animate([{ transform: "none", opacity: 1 }, { transform: `translateY(${-direction * 100}%)`, opacity: 0 }], { ...timing, fill: "forwards" })
+        .finished.then(() => el.remove(), () => el.remove());
+    });
+  };
+
+  const setInclination = (value) => {
+    const next = Math.round(Math.min(180, Math.max(0, value)) * 10) / 10;
+    if (next === inclination) return;
+    inclination = next;
+    setRollingNumber(incEl, inclination.toFixed(1));
+    api.setOrbit({ inclinationDeg: inclination });
+    describe();
+  };
+
+  const stepRegime = (delta) => {
+    const next = Math.min(api.regimes.length - 1, Math.max(0, regimeIndex + delta));
+    if (next === regimeIndex) return;
+    regimeIndex = next;
+    showRegime(delta > 0 ? 1 : -1);
+    api.setOrbit({ regimeIndex });
+    describe();
+  };
+
+  // Pointer: the first press arms it; a drag locks to one axis after a few pixels.
+  let drag = null;
+  control.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    // The first click only arms it; adjusting needs a press on the already armed control.
+    if (!control.classList.contains("is-active")) {
+      arm();
+      return;
+    }
+    keepAlive();
+    control.setPointerCapture(event.pointerId);
+    drag = { x: event.clientX, y: event.clientY, axis: null, inc: inclination, steps: 0 };
+  });
+  control.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.axis && Math.hypot(dx, dy) > 6) {
+      drag.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+      control.classList.add("is-dragging");
+    }
+    if (drag.axis === "x") {
+      setInclination(drag.inc + dx * 0.25); // 4 px per degree
+    } else if (drag.axis === "y") {
+      const steps = Math.trunc(-dy / 28); // swipe up = higher orbit
+      if (steps !== drag.steps) {
+        stepRegime(steps - drag.steps);
+        drag.steps = steps;
+      }
+    }
+    clearTimeout(idleTimer); // never times out mid-drag
+  });
+  const endDrag = () => {
+    if (drag) keepAlive(); // the 1.2 s countdown restarts when the drag ends
+    drag = null;
+    control.classList.remove("is-dragging");
+  };
+  control.addEventListener("pointerup", endDrag);
+  control.addEventListener("pointercancel", endDrag);
+
+  // Keyboard: Enter/Space arms it (a click), arrows adjust while armed.
+  control.addEventListener("click", (event) => {
+    if (event.detail === 0) {
+      if (control.classList.contains("is-active")) disarm();
+      else arm();
+    }
+  });
+  control.addEventListener("keydown", (event) => {
+    if (!control.classList.contains("is-active")) return;
+    const moves = { ArrowLeft: () => setInclination(inclination - 1), ArrowRight: () => setInclination(inclination + 1), ArrowUp: () => stepRegime(1), ArrowDown: () => stepRegime(-1) };
+    if (event.key === "Escape") {
+      disarm();
+      return;
+    }
+    if (!moves[event.key]) return;
+    event.preventDefault();
+    moves[event.key]();
+    keepAlive();
+  });
+
+  // Doing anything else puts it back to normal.
+  document.addEventListener("pointerdown", (event) => {
+    if (!control.contains(event.target)) disarm();
+  }, true);
+  window.addEventListener("scroll", disarm, { passive: true });
+  control.addEventListener("blur", disarm);
+}
+
+initOrbitControl(createSpacefield());
 createSpacecraftScene();
 initPhotoRoll();
 initScrollSpy();
-initSwarmRebuild();
+initHeroTitle();
+initTopbarTelemetry();
 
 /* ── Project Detail Modal ── */
+
+// FWISH capstone LES clips: three configurations, four camera planes each.
+const LES_VIEWS = [
+  { file: "top", speed: 10, title: "Top Plane", plane: "a horizontal plane cutting through both wings, coloured by Z-vorticity" },
+  { file: "midwing", speed: 8, title: "Mid-Wing Plane", plane: "a side-view plane at mid-span through both wings" },
+  { file: "rear-le", speed: 6, title: "Rear Wing Leading Edge", plane: "a cross-flow plane at the rear wing's leading edge, coloured by Y-vorticity, where the front wing's wake arrives" },
+  { file: "rear-quarter-chord", speed: 6, title: "Rear Wing Quarter Chord", plane: "a cross-flow plane at the rear wing's quarter chord" },
+];
+
+function lesAlbum(config, label, summary) {
+  const base = `./assets/projects/fwish-personal-ground-effect-craft/les/${config}`;
+  return {
+    type: "album",
+    label,
+    images: LES_VIEWS.map((view) => ({
+      type: "video",
+      src: `${base}/${view.file}.mp4`,
+      poster: `${base}/${view.file}.jpg`,
+      autoplay: true,
+      alt: `${label.replace("LES Simulation | ", "")}: ${view.title}`,
+      description: `LES wake simulation of ${summary}, viewed on ${view.plane}. Shown at ${view.speed}x speed.`,
+    })),
+  };
+}
 
 const projectData = {
   "drone-scratch": {
@@ -1251,12 +1456,9 @@ const projectData = {
         label: "Capstone Report",
         description: "Undergraduate capstone research investigating unsteady wake interactions between tandem wings in FWISH. The project used LES CFD simulations to analyse aerodynamic coupling, wake behaviour, and stability implications for FWISH personal ground-effect craft development."
       },
-      {
-        type: "video",
-        src: "./assets/projects/fwish-personal-ground-effect-craft/8.12x_top te gurney in_developed.mp4",
-        alt: "Simulation Animation For Inward Gurney Modification",
-        description: "LES-based wake simulation showing transient flow structures and unsteady vortex patterns behind tandem wings in ground effect. Viewing from top plane cutting through wings leading edge horizontally"
-      },
+      lesAlbum("original", "LES Simulation | Original Tandem Wings", "the original tandem-wing layout with no Gurney flap"),
+      lesAlbum("gurney-out", "LES Simulation | Gurney Flap Out", "the Gurney flap modification facing outward"),
+      lesAlbum("gurney-in", "LES Simulation | Gurney Flap In", "the Gurney flap modification facing inward"),
       {
         type: "image",
         src: "./assets/about/FWISH_V0_display_build.jpg",
@@ -2749,6 +2951,8 @@ function openModal(projectId) {
 
   // Populate hero label
   document.getElementById("modal-hero-label").textContent = data.label;
+  fillModalCover(projectId);
+  modalVisualTab.textContent = visualTabLabel(projectId, data);
   const visualFrame = document.getElementById("modal-visual-frame");
   const flightPanel = document.getElementById("flight-test-panel");
   const propulsionPanel = document.getElementById("propulsion-telemetry-panel");
@@ -2832,9 +3036,10 @@ function openModal(projectId) {
           </div>
         </div>`;
       } else if (item.type === "album") {
-        const img1 = item.images[0] ? `<img src="${item.images[0].src}" alt="${item.label}" class="album-cover" loading="lazy">` : '';
-        const img2 = item.images[1] ? `<img src="${item.images[1].src}" alt="" class="album-sheet sheet-2" aria-hidden="true" loading="lazy">` : '<div class="album-sheet sheet-2"></div>';
-        const img3 = item.images[2] ? `<img src="${item.images[2].src}" alt="" class="album-sheet sheet-3" aria-hidden="true" loading="lazy">` : '<div class="album-sheet sheet-3"></div>';
+        const cover = (entry) => entry.poster || entry.src;
+        const img1 = item.images[0] ? `<img src="${cover(item.images[0])}" alt="${item.label}" class="album-cover" loading="lazy">` : '';
+        const img2 = item.images[1] ? `<img src="${cover(item.images[1])}" alt="" class="album-sheet sheet-2" aria-hidden="true" loading="lazy">` : '<div class="album-sheet sheet-2"></div>';
+        const img3 = item.images[2] ? `<img src="${cover(item.images[2])}" alt="" class="album-sheet sheet-3" aria-hidden="true" loading="lazy">` : '<div class="album-sheet sheet-3"></div>';
         return `<div class="modal-media-slot has-media album-slot" data-index="${index}">
           <div class="album-stack" aria-hidden="true">
             ${img3}
@@ -3096,6 +3301,8 @@ function openModal(projectId) {
   // Show modal
   document.body.classList.add("modal-open");
   overlay.classList.add("active");
+  overlay.scrollTop = 0;
+  selectModalTab("overview", false);
   openDialogFocus(overlay, closeBtn);
 
   // Initialize Three.js scene
@@ -3111,6 +3318,8 @@ function openModal(projectId) {
 }
 
 function closeModal() {
+  const coverVideo = document.querySelector("#modal-cover video");
+  coverVideo?.pause();
   overlay.classList.remove("active");
   document.body.classList.remove("modal-open");
   closeDialogFocus(overlay);
@@ -3141,10 +3350,203 @@ function closeModal() {
   cleanupModalScene();
 }
 
-// Click handlers on project cards
-document.querySelectorAll(".project-card[data-project]").forEach((card) => {
-  card.addEventListener("click", () => {
+/* ── Cover, tabs and the card <-> popup shared-element transition ── */
+
+const modalVisualTab = document.getElementById("modal-tab-visual");
+const modalTabs = [document.getElementById("modal-tab-overview"), modalVisualTab];
+const modalPanels = {
+  overview: document.getElementById("modal-panel-overview"),
+  visual: document.getElementById("modal-panel-visual"),
+};
+const modalTabIndicator = document.querySelector(".modal-tab-indicator");
+const SPRING_EASING = getComputedStyle(document.documentElement).getPropertyValue("--spring").trim() || "cubic-bezier(0.23, 1, 0.32, 1)";
+const SPRING_MS = 580;
+
+function visualTabLabel(projectId, data) {
+  if (data.flightTimeline) return "Flight log";
+  if (data.propulsionDashboard) return "Test data";
+  if (data.flowchart) return "Pipeline";
+  if (projectId === "fwish-gev" || projectId === "airframe-opt") return "3D model";
+  return "Visual";
+}
+
+// The popup opens on the same image the card shows, so the two can morph into each other.
+function fillModalCover(projectId) {
+  const cover = document.getElementById("modal-cover");
+  const source = document.querySelector(`.project-card[data-project="${projectId}"] .card-img, .project-card[data-project="${projectId}"] .card-video`);
+  cover.innerHTML = "";
+  if (!source) return;
+  const media = source.cloneNode(true);
+  media.className = source.classList.contains("contain") ? "contain" : "";
+  media.removeAttribute("style");
+  cover.appendChild(media);
+  if (media.tagName === "VIDEO") {
+    media.muted = true;
+    media.loop = true;
+    media.setAttribute("playsinline", "");
+    if (!prefersReducedMotion) media.play().catch(() => {});
+  }
+}
+
+function placeTabIndicator(animate) {
+  const selected = modalTabs.find((tab) => tab.getAttribute("aria-selected") === "true");
+  if (!selected || !modalTabIndicator) return;
+  if (!animate) modalTabIndicator.style.transition = "none";
+  modalTabIndicator.style.setProperty("--tab-x", `${selected.offsetLeft}px`);
+  modalTabIndicator.style.setProperty("--tab-w", `${selected.offsetWidth}px`);
+  if (!animate) {
+    void modalTabIndicator.offsetWidth;
+    modalTabIndicator.style.transition = "";
+  }
+}
+
+function selectModalTab(name, animate = true) {
+  modalTabs.forEach((tab) => {
+    const on = tab.dataset.tab === name;
+    tab.setAttribute("aria-selected", String(on));
+    tab.tabIndex = on ? 0 : -1;
+  });
+  Object.entries(modalPanels).forEach(([key, panel]) => {
+    panel.hidden = key !== name;
+    panel.classList.remove("is-entering");
+  });
+  if (animate && !prefersReducedMotion) {
+    void modalPanels[name].offsetWidth;
+    modalPanels[name].classList.add("is-entering");
+  }
+  placeTabIndicator(animate);
+  // The 3D scene was sized while hidden; give it the panel's real size now.
+  if (name === "visual") document.querySelector("#modalScene")?._resizeHandler?.();
+}
+
+modalTabs.forEach((tab, index) => {
+  tab.addEventListener("click", () => selectModalTab(tab.dataset.tab));
+  tab.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = modalTabs[(index + (event.key === "ArrowRight" ? 1 : -1) + modalTabs.length) % modalTabs.length];
+    next.focus();
+    selectModalTab(next.dataset.tab);
+  });
+});
+
+let activeProjectCard = null;
+
+function setSharedNames(card, on) {
+  const pairs = [
+    [card, "pm-card"],
+    [card.querySelector(".project-media"), "pm-media"],
+    [card.querySelector(".card-trigger"), "pm-title"],
+    [card.querySelector(".card-open"), "pm-close"],
+  ];
+  pairs.forEach(([element, name]) => {
+    if (element) element.style.viewTransitionName = on ? name : "";
+  });
+}
+
+function canMorph(card) {
+  if (!card || !document.startViewTransition || prefersReducedMotion) return false;
+  const rect = card.getBoundingClientRect();
+  return rect.bottom > 0 && rect.top < window.innerHeight;
+}
+
+function openProject(card) {
+  activeProjectCard = card;
+  if (!canMorph(card)) {
     openModal(card.dataset.project);
+    return;
+  }
+  overlay.classList.add("project-overlay-instant");
+  setSharedNames(card, true);
+  const transition = document.startViewTransition(() => {
+    setSharedNames(card, false);
+    openModal(card.dataset.project);
+    modal.classList.add("vt-named");
+  });
+  transition.finished.finally(() => {
+    modal.classList.remove("vt-named");
+    overlay.classList.remove("project-overlay-instant");
+  });
+}
+
+function closeProject() {
+  const card = activeProjectCard;
+  activeProjectCard = null;
+  if (!canMorph(card)) {
+    closeModal();
+    return;
+  }
+  overlay.classList.add("project-overlay-instant");
+  modal.classList.add("vt-named");
+  const transition = document.startViewTransition(() => {
+    modal.classList.remove("vt-named");
+    closeModal();
+    setSharedNames(card, true);
+  });
+  transition.finished.finally(() => {
+    setSharedNames(card, false);
+    overlay.classList.remove("project-overlay-instant");
+  });
+}
+
+// Layout animation: the media shortens by exactly what the tags need, so the card keeps its size.
+const cardCanHover = window.matchMedia("(hover: hover) and (pointer: fine)");
+
+function setCardExpanded(card, expand) {
+  if (!cardCanHover.matches || card.classList.contains("is-expanded") === expand) return;
+  const media = card.querySelector(".project-media");
+  const tags = card.querySelector(".card-tags");
+  if (!media || !tags) return;
+
+  const fromMedia = media.getBoundingClientRect().height;
+  const fromTags = tags.getBoundingClientRect().height;
+  const fromMargin = parseFloat(getComputedStyle(tags).marginTop) || 0;
+  card._layoutAnimations?.forEach((animation) => animation.cancel());
+
+  card.classList.toggle("is-expanded", expand);
+  media.style.height = "";
+  tags.style.height = "";
+  tags.style.marginTop = "";
+  const natural = media.getBoundingClientRect().height;
+  const toTags = tags.getBoundingClientRect().height;
+  const toMargin = parseFloat(getComputedStyle(tags).marginTop) || 0;
+  // Collapsed tags occupy -10px (height 0, margin cancelling the body gap).
+  const toMedia = expand ? natural - (toTags + toMargin + 10) : natural;
+
+  if (expand) media.style.height = `${toMedia}px`;
+  if (prefersReducedMotion) return;
+
+  const timing = { duration: SPRING_MS, easing: SPRING_EASING };
+  card._layoutAnimations = [
+    media.animate([{ height: `${fromMedia}px` }, { height: `${toMedia}px` }], timing),
+    tags.animate(
+      [
+        { height: `${fromTags}px`, marginTop: `${fromMargin}px` },
+        { height: `${toTags}px`, marginTop: `${toMargin}px` },
+      ],
+      timing
+    ),
+  ];
+}
+
+window.addEventListener("resize", () => {
+  document.querySelectorAll(".project-card.is-expanded .project-media").forEach((media) => {
+    media.style.height = "";
+    media.closest(".project-card").classList.remove("is-expanded");
+  });
+});
+
+document.querySelectorAll(".project-card[data-project]").forEach((card) => {
+  const data = projectData[card.dataset.project];
+  const tags = card.querySelector(".card-tags");
+  if (tags && data) tags.innerHTML = data.tags.slice(0, 4).map((tag) => `<li>${tag}</li>`).join("");
+
+  card.addEventListener("click", () => openProject(card));
+  card.addEventListener("mouseenter", () => setCardExpanded(card, true));
+  card.addEventListener("mouseleave", () => setCardExpanded(card, false));
+  card.addEventListener("focusin", () => setCardExpanded(card, true));
+  card.addEventListener("focusout", (event) => {
+    if (!card.contains(event.relatedTarget)) setCardExpanded(card, false);
   });
 });
 
@@ -3185,9 +3587,9 @@ document.querySelectorAll(".project-card").forEach((card) => {
 });
 
 // Close handlers
-closeBtn.addEventListener("click", closeModal);
+closeBtn.addEventListener("click", closeProject);
 overlay.addEventListener("click", (e) => {
-  if (e.target === overlay) closeModal();
+  if (e.target === overlay) closeProject();
 });
 
 /* â”€â”€ Media Lightbox Viewer Functions â”€â”€ */
@@ -3320,7 +3722,8 @@ function renderMediaViewerItem(item) {
   } else if (item.type === "video") {
     const video = document.createElement("video");
     video.src = item.src;
-    video.autoplay = false;
+    if (item.poster) video.poster = item.poster;
+    video.autoplay = Boolean(item.autoplay);
     video.loop = true;
     video.controls = true;
     video.muted = true;
@@ -3496,7 +3899,7 @@ document.addEventListener("keydown", (e) => {
     } else if (fieldAlbumOverlay?.classList.contains("active")) {
       closeFieldAlbum();
     } else if (overlay.classList.contains("active")) {
-      closeModal();
+      closeProject();
     }
   } else if (mediaViewerOverlay.classList.contains("active") && e.key === "ArrowLeft") {
     showAdjacentMedia(-1);

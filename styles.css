@@ -8,8 +8,9 @@
   --line: rgba(244, 182, 194, 0.2);
   --line-cool: rgba(148, 163, 184, 0.18);
   --pink: #f4b6c2;
+  /* One accent: rose and lavender now resolve to the same pink family. */
   --rose: #f8cad4;
-  --lavender: #d8b4f8;
+  --lavender: #f4b6c2;
   --white: #f9fafb;
   --gray: #94a3b8;
   /* Was #64748b (3.96:1 on --space); this clears WCAG AA 4.5:1 for small text. */
@@ -33,9 +34,15 @@
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.645, 0.045, 0.355, 1);
+  /* Spring curves (stiffness/damping sampled into linear()); ~580ms to settle. */
+  --spring: linear(0, 0.0354, 0.0992, 0.1945, 0.3032, 0.4034, 0.5139, 0.6174, 0.7008, 0.7834, 0.8532, 0.9048, 0.9515, 0.9874, 1.0111, 1.03, 1.042, 1.048, 1.0506, 1.0499, 1.0469, 1.0429, 1.0376, 1.0319, 1.0269, 1.0215, 1.0165, 1.0126, 1.0088, 1.0056, 1.0034, 1.0013, 0.9998, 0.9988, 0.9981, 0.9977, 0.9975, 0.9974, 0.9976, 0.9977, 1);
+  --spring-soft: linear(0, 0.0241, 0.0732, 0.13, 0.2019, 0.2774, 0.3527, 0.4173, 0.4861, 0.5498, 0.6078, 0.6546, 0.7019, 0.7438, 0.7767, 0.8094, 0.8378, 0.8624, 0.8836, 0.8999, 0.9157, 0.9292, 0.9407, 0.9494, 0.9578, 0.9648, 0.9707, 0.9752, 0.9795, 0.983, 0.986, 0.9882, 0.9903, 0.992, 0.9934, 0.9945, 0.9955, 0.9963, 0.997, 0.9975, 1);
+  --spring-ms: 580ms;
+  --stagger: 70ms;
   --reveal-t:
-    opacity 640ms var(--ease-out) calc(var(--i, 0) * 90ms),
-    translate 640ms var(--ease-out) calc(var(--i, 0) * 90ms);
+    opacity 420ms var(--ease-out) calc(var(--i, 0) * var(--stagger)),
+    translate var(--spring-ms) var(--spring) calc(var(--i, 0) * var(--stagger)),
+    scale var(--spring-ms) var(--spring) calc(var(--i, 0) * var(--stagger));
 }
 
 * {
@@ -54,7 +61,7 @@ body {
   min-height: 100vh;
   overflow-x: hidden;
   background:
-    radial-gradient(circle at 72% 8%, rgba(216, 180, 248, 0.13), transparent 30rem),
+    radial-gradient(circle at 72% 8%, rgba(244, 182, 194, 0.13), transparent 30rem),
     radial-gradient(circle at 14% 16%, rgba(244, 182, 194, 0.1), transparent 28rem),
     linear-gradient(145deg, #070b14 0%, #0b1120 48%, #070b14 100%);
   color: var(--white);
@@ -229,7 +236,7 @@ h3 {
 }
 
 .brand-orbit ellipse {
-  stroke: rgba(216, 180, 248, 0.5);
+  stroke: rgba(244, 182, 194, 0.5);
   stroke-width: 1;
 }
 
@@ -307,12 +314,6 @@ h3 {
 
 .button:active {
   transform: scale(0.97);
-}
-
-.button.primary {
-  background: var(--rose);
-  color: var(--space);
-  box-shadow: 0 0 0 1px rgba(248, 202, 212, 0.6), 0 10px 32px -10px rgba(244, 182, 194, 0.5);
 }
 
 .button.ghost {
@@ -795,7 +796,7 @@ button.roll-frame {
 
 .media-thermal {
   background:
-    radial-gradient(circle at 68% 42%, rgba(216, 180, 248, 0.1), transparent 34%),
+    radial-gradient(circle at 68% 42%, rgba(244, 182, 194, 0.1), transparent 34%),
     radial-gradient(ellipse at 50% 100%, rgba(244, 182, 194, 0.12), transparent 50%),
     linear-gradient(150deg, #03080e, #0a0e16 62%, #03050a);
 }
@@ -808,13 +809,13 @@ button.roll-frame {
 
 .media-thrust {
   background:
-    radial-gradient(circle at 35% 65%, rgba(216, 180, 248, 0.18), transparent 22%),
+    radial-gradient(circle at 35% 65%, rgba(244, 182, 194, 0.18), transparent 22%),
     linear-gradient(150deg, #090e1a, #131b2e 62%, #070b14);
 }
 
 .media-airframe {
   background:
-    radial-gradient(circle at 75% 30%, rgba(216, 180, 248, 0.16), transparent 26%),
+    radial-gradient(circle at 75% 30%, rgba(244, 182, 194, 0.16), transparent 26%),
     linear-gradient(150deg, #0b0c16, #161c2c 62%, #070b14);
 }
 
@@ -859,13 +860,9 @@ button.roll-frame {
   text-transform: uppercase;
 }
 
-.project-index {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .media-label {
-  color: var(--rose);
+  color: var(--muted);
+  font-size: 0.786rem;
 }
 
 .project-body h3 {
@@ -1111,13 +1108,15 @@ button.roll-frame {
 
 .js .reveal {
   opacity: 0;
-  translate: 0 18px;
+  translate: 0 22px;
+  scale: 0.985;
   transition: var(--reveal-t);
 }
 
 .js .reveal.in-view {
   opacity: 1;
   translate: none;
+  scale: none;
 }
 
 .js .project-card.reveal,
@@ -1136,14 +1135,6 @@ button.roll-frame {
 
   .brand:hover .brand-orbit {
     rotate: 180deg;
-  }
-
-  .button.primary:hover {
-    background: #fbdbe2;
-  }
-
-  .button.primary:hover .button-icon {
-    transform: translateY(2px);
   }
 
   .button.ghost:hover {
@@ -1185,7 +1176,6 @@ button.roll-frame {
     scale: 1.03;
   }
 
-  .project-card:hover .card-arrow,
   .note-card:hover .card-arrow {
     translate: 4px 0;
   }
@@ -1318,11 +1308,7 @@ button.roll-frame {
     text-shadow: 0 1px 14px rgba(7, 11, 20, 0.9);
   }
 
-  .hero-actions .button.primary {
-    flex: 1 1 100%;
-  }
-
-  .hero-actions .button.ghost {
+  .hero-actions .button {
     flex: 1 1 0;
   }
 
@@ -1443,7 +1429,7 @@ body.modal-open {
     radial-gradient(circle at 50% 50%, transparent 0 54%, rgba(148, 163, 184, 0.06) 55% 55.5%, transparent 56.5%),
     /* Deep space ambiance */
     radial-gradient(circle at 30% 40%, rgba(244, 182, 194, 0.04), transparent 40%),
-    radial-gradient(circle at 70% 60%, rgba(216, 180, 248, 0.03), transparent 35%);
+    radial-gradient(circle at 70% 60%, rgba(244, 182, 194, 0.03), transparent 35%);
 }
 
 .modal-visual-frame.uav-airframe-mode {
@@ -1456,7 +1442,7 @@ body.modal-open {
     radial-gradient(circle at 50% 50%, transparent 0 54%, rgba(148, 163, 184, 0.06) 55% 55.5%, transparent 56.5%),
     /* Deep space ambiance */
     radial-gradient(circle at 30% 40%, rgba(244, 182, 194, 0.04), transparent 40%),
-    radial-gradient(circle at 70% 60%, rgba(216, 180, 248, 0.03), transparent 35%);
+    radial-gradient(circle at 70% 60%, rgba(244, 182, 194, 0.03), transparent 35%);
 }
 
 .modal-visual-frame.uav-airframe-mode .modal-scanline {
@@ -1604,7 +1590,7 @@ body.modal-open {
 .modal-visual-frame.timeline-mode {
   background:
     radial-gradient(circle at 28% 12%, rgba(244, 182, 194, 0.1), transparent 34%),
-    radial-gradient(circle at 78% 82%, rgba(216, 180, 248, 0.07), transparent 38%),
+    radial-gradient(circle at 78% 82%, rgba(244, 182, 194, 0.07), transparent 38%),
     linear-gradient(180deg, rgba(13, 19, 33, 0.18), rgba(7, 11, 20, 0.4));
 }
 
@@ -1719,7 +1705,7 @@ body.modal-open {
 .modal-visual-frame.flowchart-mode {
   background:
     radial-gradient(circle at 28% 12%, rgba(244, 182, 194, 0.1), transparent 34%),
-    radial-gradient(circle at 78% 82%, rgba(216, 180, 248, 0.07), transparent 38%),
+    radial-gradient(circle at 78% 82%, rgba(244, 182, 194, 0.07), transparent 38%),
     linear-gradient(180deg, rgba(13, 19, 33, 0.18), rgba(7, 11, 20, 0.4));
 }
 
@@ -1900,7 +1886,7 @@ body.modal-open {
 .node-tag {
   display: inline-flex;
   padding: 2px 6px;
-  border: 1px solid rgba(216, 180, 248, 0.22);
+  border: 1px solid rgba(244, 182, 194, 0.22);
   border-radius: 3px;
   color: var(--lavender);
   font-family: "JetBrains Mono", ui-monospace, monospace;
@@ -3558,7 +3544,7 @@ body.modal-open {
   content: "";
   width: 70px;
   height: 70px;
-  border: 1px dashed rgba(216, 180, 248, 0.2);
+  border: 1px dashed rgba(244, 182, 194, 0.2);
   border-radius: 50%;
   animation: driftOrbit 12s linear infinite reverse;
 }
@@ -3689,6 +3675,654 @@ body.modal-open {
   color: var(--white);
   margin: 0;
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.5);
+}
+
+/* ══ Redesign (2026-12): calmer surface, spring motion, shared elements ══ */
+
+/* ── Top bar telemetry ── */
+.topbar-telemetry {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+  min-width: 0;
+  padding-left: 12px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.714rem;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.tm-item b {
+  color: var(--gray);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hairline dividers between readouts. */
+.tm-item + .tm-item {
+  padding-left: 14px;
+  border-left: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.tm-key {
+  color: var(--muted);
+}
+
+/* Hidden orbit control: click to arm, drag sideways for inclination, up/down for altitude. */
+.tm-orbit {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 -4px 0 -6px;
+  padding: 6px 10px;
+  /* Grow rightward: the bar clips sideways, so growing left would cut off the pill. */
+  transform-origin: left center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pink);
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  transition:
+    scale var(--spring-ms) var(--spring),
+    background-color 200ms ease,
+    box-shadow 200ms ease;
+}
+
+.tm-orbit .tm-inc b {
+  color: var(--pink);
+}
+
+.tm-orbit:focus-visible {
+  outline: 2px solid var(--pink);
+  outline-offset: 2px;
+}
+
+.tm-orbit.is-active {
+  scale: 1.14;
+  background: rgba(244, 182, 194, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(244, 182, 194, 0.32);
+  cursor: grab;
+}
+
+.tm-orbit.is-dragging {
+  cursor: grabbing;
+}
+
+/* Rolling digits: each digit is a 0–9 strip that slides to its value on a spring. */
+.tm-roll {
+  display: inline-flex;
+}
+
+.roll-col {
+  display: inline-block;
+  height: 1.2em;
+  overflow: hidden;
+  line-height: 1.2em;
+  vertical-align: bottom;
+}
+
+.roll-strip {
+  display: flex;
+  flex-direction: column;
+  transform: translateY(calc(var(--d, 0) * -1.2em));
+  transition: transform 520ms var(--spring);
+}
+
+/* Orbit class: old name slides out as the new one slides in. */
+.tm-regime {
+  display: inline-grid;
+  height: 1.2em;
+  overflow: hidden;
+  line-height: 1.2em;
+  vertical-align: bottom;
+  font-weight: 700;
+}
+
+.tm-regime > span {
+  grid-area: 1 / 1;
+}
+
+/* Gesture cues, only while armed. */
+.tm-cue {
+  position: absolute;
+  color: var(--muted);
+  font-size: 0.6rem;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+.tm-cue-x {
+  bottom: -3px;
+  left: 50%;
+  translate: -50% 0;
+}
+
+.tm-cue-x::before {
+  content: "\2194";
+}
+
+.tm-cue-y {
+  top: 50%;
+  left: -2px;
+  translate: 0 -50%;
+}
+
+.tm-cue-y::before {
+  content: "\2195";
+}
+
+.tm-orbit.is-active .tm-cue {
+  opacity: 0.9;
+}
+
+#tm-lat,
+#tm-lon {
+  display: inline-block;
+  min-width: 8.5ch;
+}
+
+.topbar-progress {
+  position: absolute;
+  right: 14px;
+  bottom: 0;
+  left: 14px;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.topbar-progress span {
+  display: block;
+  height: 100%;
+  background: var(--pink);
+  transform-origin: left;
+  transform: scaleX(var(--progress, 0));
+}
+
+@media (max-width: 1360px) {
+  .tm-xwide {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .tm-wide {
+    display: none;
+  }
+}
+
+/* Clip sideways only, so the armed control can grow past the bar's text line. */
+.topbar-telemetry {
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+/* Phones: the nav needs the whole bar; the progress line still tracks the scroll. */
+@media (max-width: 620px) {
+  .topbar-telemetry {
+    display: none;
+  }
+}
+
+/* Top bar settles in from above on load. */
+.js .topbar {
+  animation: topbarIn var(--spring-ms) var(--spring) both;
+}
+
+@keyframes topbarIn {
+  from {
+    opacity: 0;
+    translate: 0 -14px;
+  }
+}
+
+/* ── Hero ── */
+.js .hero-title:not(.is-split) {
+  opacity: 0;
+}
+
+.hero-title .char {
+  display: inline-block;
+  white-space: pre;
+}
+
+.js .hero-title .char {
+  opacity: 0;
+  translate: 0 0.5em;
+  rotate: 6deg;
+  animation: charIn var(--spring-ms) var(--spring) forwards;
+  animation-delay: calc(120ms + var(--c) * 45ms);
+}
+
+@keyframes charIn {
+  to {
+    opacity: 1;
+    translate: none;
+    rotate: none;
+  }
+}
+
+/* ── Morphing buttons: the pill grows to reveal an extra cue, on a spring ── */
+.button.morph {
+  gap: 0;
+  border-radius: 999px;
+  transition:
+    transform 150ms var(--ease-out),
+    background-color 150ms ease,
+    box-shadow 150ms ease,
+    color 150ms ease,
+    border-radius var(--spring-ms) var(--spring),
+    padding var(--spring-ms) var(--spring);
+}
+
+.button.morph > .button-icon,
+.button.morph > .logo-text {
+  margin-right: 10px;
+}
+
+.morph-extra {
+  display: grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-columns var(--spring-ms) var(--spring),
+    opacity 200ms ease;
+}
+
+.morph-extra > span {
+  overflow: hidden;
+  padding-left: 0;
+  color: var(--pink);
+  font-size: 0.786rem;
+  white-space: nowrap;
+  transition: padding var(--spring-ms) var(--spring);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .button.morph:hover,
+  .button.morph:focus-visible {
+    border-radius: var(--radius);
+    padding-right: 20px;
+  }
+
+  .button.morph:hover .morph-extra,
+  .button.morph:focus-visible .morph-extra {
+    grid-template-columns: 1fr;
+    opacity: 1;
+  }
+
+  .button.morph:hover .morph-extra > span,
+  .button.morph:focus-visible .morph-extra > span {
+    padding-left: 10px;
+  }
+}
+
+/* ── Project cards ── */
+/* One treatment for every thumbnail so photos, renders and screenshots read as a set. */
+.card-img,
+.card-video {
+  filter: saturate(0.82) contrast(1.04) brightness(0.92);
+  transition: opacity 300ms ease, scale 600ms var(--ease-out), filter 300ms ease;
+}
+
+.project-media::before {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: linear-gradient(to top, rgba(9, 14, 26, 0.55), transparent 45%);
+  content: "";
+  pointer-events: none;
+}
+
+.project-body {
+  position: relative;
+  gap: 10px;
+}
+
+.project-body .card-result {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 2px 0 0;
+  color: var(--gray);
+  font-size: 0.929rem;
+  line-height: 1.3;
+}
+
+.card-result strong {
+  color: var(--pink);
+  font-family: var(--font-display);
+  font-size: 1.43rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card-tags li {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--gray);
+  font-family: var(--font-mono);
+  font-size: 0.714rem;
+}
+
+/* Open button: a circle that morphs into a labelled pill when the card is engaged. */
+.card-open {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(244, 182, 194, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(244, 182, 194, 0.28);
+  color: var(--pink);
+  font-family: var(--font-mono);
+  font-size: 0.714rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transition:
+    background-color 200ms ease,
+    color 200ms ease,
+    padding var(--spring-ms) var(--spring);
+}
+
+.card-open svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.card-open-label {
+  display: grid;
+  grid-template-columns: 0fr;
+  transition: grid-template-columns var(--spring-ms) var(--spring);
+}
+
+.card-open-label > span {
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.project-card .project-meta {
+  padding-right: 44px;
+}
+
+/* Layout animation: engaging a card shortens its media so the tool tags can rise into view. */
+@media (hover: hover) and (pointer: fine) {
+  /* Collapsed tags take no room (the -10px cancels the body gap); JS springs the heights. */
+  .project-card .card-tags {
+    height: 0;
+    margin-top: -10px;
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity 220ms ease;
+  }
+
+  .project-card.is-expanded .card-tags {
+    height: auto;
+    margin-top: 0;
+    opacity: 1;
+    transition-delay: 80ms;
+  }
+
+  .project-card.is-expanded .card-open {
+    padding: 0 10px 0 14px;
+    background: var(--pink);
+    color: var(--space);
+  }
+
+  .project-card.is-expanded .card-open-label {
+    grid-template-columns: 1fr;
+  }
+
+  .project-card.is-expanded .card-open-label > span {
+    padding-right: 6px;
+  }
+
+  .project-card:hover .card-img,
+  .project-card:hover .card-video {
+    filter: none;
+  }
+}
+
+/* ── Project popup: cover + tabs, single column ── */
+.project-modal {
+  display: block;
+  width: min(980px, 92vw);
+  background: rgba(9, 14, 26, 0.94);
+}
+
+.modal-cover {
+  position: relative;
+  aspect-ratio: 16 / 6;
+  overflow: hidden;
+  background: var(--midnight);
+}
+
+.modal-cover img,
+.modal-cover video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.modal-cover img.contain {
+  object-fit: contain;
+  padding: 28px;
+}
+
+.modal-cover::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(9, 14, 26, 1), rgba(9, 14, 26, 0.1) 55%, transparent);
+  content: "";
+}
+
+.modal-content {
+  position: relative;
+  margin-top: -56px;
+  padding: 0 32px 34px;
+}
+
+.modal-title {
+  width: fit-content;
+  text-shadow: 0 2px 18px rgba(9, 14, 26, 0.8);
+  color: var(--pink);
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+}
+
+.modal-description {
+  max-width: 70ch;
+  font-size: 0.929rem;
+}
+
+.modal-tabs {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  width: fit-content;
+  margin: 26px 0 22px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.1);
+}
+
+.modal-tab {
+  position: relative;
+  z-index: 1;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--gray);
+  font-family: var(--font-mono);
+  font-size: 0.786rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: color 200ms ease;
+}
+
+.modal-tab[aria-selected="true"] {
+  color: var(--space);
+}
+
+.modal-tab:focus-visible {
+  outline: 2px solid var(--pink);
+  outline-offset: 2px;
+}
+
+/* Shared indicator: slides between tabs with a spring (positioned from JS). */
+.modal-tab-indicator {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: calc(100% - 8px);
+  width: var(--tab-w, 0);
+  border-radius: 999px;
+  background: var(--pink);
+  transform: translateX(var(--tab-x, 0));
+  transition:
+    transform var(--spring-ms) var(--spring),
+    width var(--spring-ms) var(--spring);
+}
+
+.modal-panel.is-entering {
+  animation: panelIn var(--spring-ms) var(--spring);
+}
+
+@keyframes panelIn {
+  from {
+    opacity: 0;
+    translate: 0 14px;
+  }
+}
+
+.modal-panel .modal-visual-frame {
+  min-height: min(560px, 64vh);
+  border: 0;
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.1);
+}
+
+.modal-close {
+  top: 16px;
+  right: 16px;
+}
+
+/* ── Shared-element transition between a card and its popup ── */
+::view-transition-group(*) {
+  animation-duration: var(--spring-ms);
+  animation-timing-function: var(--spring);
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 260ms;
+  animation-timing-function: ease;
+}
+
+/* The card and popup surfaces: clip to the morphing box, fade the outgoing one quickly. */
+::view-transition-group(pm-card) {
+  overflow: clip;
+  border-radius: var(--radius-lg);
+}
+
+::view-transition-old(pm-card) {
+  animation-duration: 160ms;
+  animation-timing-function: ease-out;
+}
+
+::view-transition-new(pm-card) {
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  animation-duration: 260ms;
+}
+
+::view-transition-old(pm-media),
+::view-transition-new(pm-media) {
+  height: 100%;
+  object-fit: cover;
+}
+
+.project-overlay-instant,
+.project-overlay-instant .project-modal {
+  transition: none !important;
+}
+
+.project-modal.vt-named {
+  view-transition-name: pm-card;
+}
+
+.project-modal.vt-named .modal-cover {
+  view-transition-name: pm-media;
+}
+
+.project-modal.vt-named .modal-title {
+  view-transition-name: pm-title;
+}
+
+.project-modal.vt-named .modal-close {
+  view-transition-name: pm-close;
+}
+
+@media (max-width: 620px) {
+  .modal-cover {
+    aspect-ratio: 16 / 9;
+  }
+
+  .modal-content {
+    margin-top: -32px;
+    padding: 0 20px 28px;
+  }
+
+  .card-open {
+    top: 14px;
+    right: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .js .hero-title .char {
+    opacity: 1;
+    translate: none;
+    rotate: none;
+    animation: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
