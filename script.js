@@ -1335,11 +1335,25 @@ initTopbarTelemetry();
 
 // FWISH capstone LES clips: three configurations, four camera planes each.
 const LES_VIEWS = [
-  { file: "top", speed: 10, title: "Top Plane", plane: "a horizontal plane cutting through both wings, coloured by Z-vorticity" },
-  { file: "midwing", speed: 8, title: "Mid-Wing Plane", plane: "a side-view plane at mid-span through both wings" },
-  { file: "rear-le", speed: 6, title: "Rear Wing Leading Edge", plane: "a cross-flow plane at the rear wing's leading edge, coloured by Y-vorticity, where the front wing's wake arrives" },
-  { file: "rear-quarter-chord", speed: 6, title: "Rear Wing Quarter Chord", plane: "a cross-flow plane at the rear wing's quarter chord" },
+  { file: "top", title: "Top Plane", plane: "a horizontal plane cutting through both wings, coloured by Z-vorticity" },
+  { file: "midwing", title: "Mid-Wing Plane", plane: "a side-view plane at mid-span through both wings" },
+  { file: "rear-le", title: "Rear Wing Leading Edge", plane: "a cross-flow plane at the rear wing's leading edge, coloured by Y-vorticity, where the front wing's wake arrives" },
+  { file: "rear-quarter-chord", title: "Rear Wing Quarter Chord", plane: "a cross-flow plane at the rear wing's quarter chord" },
 ];
+
+// Each clip covers 4 s of simulated flow; these are the clip lengths in seconds, so the
+// caption can say how much slower than real time it plays.
+const LES_SIM_SECONDS = 4;
+const LES_CLIP_SECONDS = {
+  original: { top: 14.767, midwing: 12.867, "rear-le": 12.234, "rear-quarter-chord": 12.567 },
+  "gurney-out": { top: 13.967, midwing: 12.134, "rear-le": 11.334, "rear-quarter-chord": 12.2 },
+  "gurney-in": { top: 14.667, midwing: 13.034, "rear-le": 12.267, "rear-quarter-chord": 12.9 },
+};
+
+function lesTimescale(config, file) {
+  const clip = LES_CLIP_SECONDS[config][file];
+  return `${LES_SIM_SECONDS} s of simulated flow played over ${clip.toFixed(1)} s (${(clip / LES_SIM_SECONDS).toFixed(1)}x slow motion).`;
+}
 
 function lesAlbum(config, label, summary) {
   const base = `./assets/projects/fwish-personal-ground-effect-craft/les/${config}`;
@@ -1352,7 +1366,7 @@ function lesAlbum(config, label, summary) {
       poster: `${base}/${view.file}.jpg`,
       autoplay: true,
       alt: `${label.replace("LES Simulation | ", "")}: ${view.title}`,
-      description: `LES wake simulation of ${summary}, viewed on ${view.plane}. Shown at ${view.speed}x speed.`,
+      description: `LES wake simulation of ${summary}, viewed on ${view.plane}. ${lesTimescale(config, view.file)}`,
     })),
   };
 }
