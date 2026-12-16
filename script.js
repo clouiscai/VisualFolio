@@ -1505,6 +1505,12 @@ const projectData = {
             src: "./assets/projects/fwish-personal-ground-effect-craft/v0-moment-analysis-plot.jpg",
             alt: "Early Moment Analysis Plot",
             description: "Static pitching moments plots for early design layouts. Done in MATLAB"
+          },
+          {
+            type: "image",
+            src: "./assets/projects/fwish-personal-ground-effect-craft/v0-simulink-flight-dynamics.jpg",
+            alt: "Simulink Flight Dynamics Model",
+            description: "Six-degree-of-freedom flight dynamics model linking atmosphere, aerodynamics, front and rear propulsion, and equations of motion, used to simulate the craft's response to control inputs. Done in Simulink"
           }
         ]
       }
