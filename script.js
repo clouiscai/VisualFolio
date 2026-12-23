@@ -1936,14 +1936,53 @@ function sortNewestFirst(items) {
   return [...items].sort((a, b) => time(b) - time(a) || 0);
 }
 
+/* Lazy media. Images use loading="lazy"; <video> has no equivalent, so videos carry
+   data-src and get their real src only as they near the viewport. */
+function hydrateVideo(video) {
+  if (!video?.dataset.src) return;
+  video.src = video.dataset.src;
+  delete video.dataset.src;
+}
+
+const lazyVideoObserver = new IntersectionObserver(
+  (entries) => entries.forEach((entry) => {
+    if (!entry.isIntersecting) return;
+    lazyVideoObserver.unobserve(entry.target);
+    hydrateVideo(entry.target);
+  }),
+  { rootMargin: "400px 0px" }
+);
+
+function observeLazyVideos(root) {
+  root.querySelectorAll("video[data-src]").forEach((video) => lazyVideoObserver.observe(video));
+}
+
+observeLazyVideos(document);
+new MutationObserver((records) => {
+  records.forEach((record) => record.addedNodes.forEach((node) => {
+    if (node.nodeType === 1) observeLazyVideos(node.parentElement || node);
+  }));
+}).observe(document.body, { childList: true, subtree: true });
+
+// The photo roll slides sideways, where lazy images would pop in as they enter:
+// load the whole strip together once it is near.
+const photoRoll = document.querySelector(".photo-roll");
+if (photoRoll) {
+  new IntersectionObserver((entries, observer) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    observer.disconnect();
+    photoRoll.querySelectorAll("img").forEach((img) => { img.loading = "eager"; });
+  }, { rootMargin: "400px 0px" }).observe(photoRoll);
+}
+
 function mediaElementMarkup(item, className = "") {
   const classAttr = className ? ` class="${className}"` : "";
   if (item?.type === "video") {
     const posterAttr = item.poster ? ` poster="${item.poster}"` : "";
-    return `<video${classAttr} src="${item.src}"${posterAttr} muted loop playsinline preload="metadata"></video>`;
+    return `<video${classAttr} data-src="${item.src}"${posterAttr} muted loop playsinline preload="metadata"></video>`;
   }
   if (item?.type === "image") {
-    return `<img${classAttr} src="${item.src}" alt="${item.title || ""}" loading="lazy">`;
+    return `<img${classAttr} src="${item.src}" alt="${item.title || ""}" loading="lazy" decoding="async">`;
   }
   return "";
 }
@@ -2073,9 +2112,11 @@ function initModalScene(projectId) {
       emissiveIntensity: 0.22,
     });
 
+    const loadStatus = trackModelLoad();
     loader.load(
       modelConfig.src,
       (gltf) => {
+        loadStatus.done();
         const model = gltf.scene;
         let meshCount = 0;
         model.traverse((object) => {
@@ -2100,8 +2141,9 @@ function initModalScene(projectId) {
         model.position.copy(center).multiplyScalar(-scaleFactor);
         modelGroup.add(model);
       },
-      undefined,
+      loadStatus.progress,
       (error) => {
+        loadStatus.fail();
         console.warn(`Unable to load GLB model for ${projectId}:`, error);
         if (projectId === "fwish-gev") {
           const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.18, 1.8, 20), pinkModelMaterial);
@@ -2437,11 +2479,13 @@ function initModalScene(projectId) {
       );
     };
 
+    const loadStatus = trackModelLoad();
     loader.load(
       isFwishModel
         ? "./assets/projects/fwish-personal-ground-effect-craft/Model_V0.2a.glb"
         : "./assets/projects/lightweight-uav-airframe-structural-optimisation/diy-drone-airframe-v2.glb",
       (gltf) => {
+        loadStatus.done();
         const model = gltf.scene;
         model.traverse((object) => {
           if (object.isMesh) {
@@ -2461,8 +2505,11 @@ function initModalScene(projectId) {
         model.position.copy(center).multiplyScalar(-scaleFactor);
         frameGroup.add(model);
       },
-      undefined,
-      (error) => console.warn(`Unable to load ${isFwishModel ? "FWISH" : "airframe"} GLB model:`, error)
+      loadStatus.progress,
+      (error) => {
+        loadStatus.fail();
+        console.warn(`Unable to load ${isFwishModel ? "FWISH" : "airframe"} GLB model:`, error);
+      }
     );
 
     const order = isFwishModel ? "YXZ" : "ZXY";
@@ -2839,6 +2886,36 @@ function initModalScene(projectId) {
   window.addEventListener("resize", resize);
 }
 
+// Status line over the 3D view while its model downloads (the models are 9-16 MB).
+let modelLoadId = 0;
+function trackModelLoad() {
+  const id = ++modelLoadId;
+  const frame = document.getElementById("modal-visual-frame");
+  frame.querySelector(".model-status")?.remove();
+  const status = document.createElement("p");
+  status.className = "model-status";
+  status.setAttribute("role", "status");
+  status.textContent = "Loading 3D model";
+  const count = document.createElement("span");
+  count.setAttribute("aria-hidden", "true");
+  status.appendChild(count);
+  frame.appendChild(status);
+  return {
+    progress(event) {
+      if (id !== modelLoadId) return;
+      count.textContent = event.lengthComputable && event.total
+        ? ` ${Math.min(100, Math.round((event.loaded / event.total) * 100))}%`
+        : ` ${(event.loaded / 1e6).toFixed(1)} MB`;
+    },
+    done() {
+      if (id === modelLoadId) status.remove();
+    },
+    fail() {
+      if (id === modelLoadId) status.textContent = "The 3D model couldn't be loaded.";
+    },
+  };
+}
+
 let modalAnimate = null;
 let pendingModalScene = null;
 
@@ -2855,6 +2932,8 @@ function resumeModalScene() {
 function cleanupModalScene() {
   pendingModalScene = null;
   modalAnimate = null;
+  modelLoadId += 1;
+  document.querySelector(".model-status")?.remove();
   if (modalInteractionCleanup) {
     modalInteractionCleanup();
     modalInteractionCleanup = null;
@@ -3042,7 +3121,7 @@ function openModal(projectId) {
       if (item.type === "image") {
         return `<div class="modal-media-slot has-media" data-index="${index}"><img src="${item.src}" alt="${item.alt || ""}" loading="lazy" decoding="async"></div>`;
       } else if (item.type === "video") {
-        return `<div class="modal-media-slot has-media" data-index="${index}"><video src="${item.src}" preload="metadata"></video></div>`;
+        return `<div class="modal-media-slot has-media" data-index="${index}"><video data-src="${item.src}" preload="metadata"></video></div>`;
       } else if (item.type === "pdf") {
         const showLogos = item.showLogos !== false;
         const logosHtml = showLogos
@@ -3066,9 +3145,9 @@ function openModal(projectId) {
         </div>`;
       } else if (item.type === "album") {
         const cover = (entry) => entry.poster || entry.src;
-        const img1 = item.images[0] ? `<img src="${cover(item.images[0])}" alt="${item.label}" class="album-cover" loading="lazy">` : '';
-        const img2 = item.images[1] ? `<img src="${cover(item.images[1])}" alt="" class="album-sheet sheet-2" aria-hidden="true" loading="lazy">` : '<div class="album-sheet sheet-2"></div>';
-        const img3 = item.images[2] ? `<img src="${cover(item.images[2])}" alt="" class="album-sheet sheet-3" aria-hidden="true" loading="lazy">` : '<div class="album-sheet sheet-3"></div>';
+        const img1 = item.images[0] ? `<img src="${cover(item.images[0])}" alt="${item.label}" class="album-cover" loading="lazy" decoding="async">` : '';
+        const img2 = item.images[1] ? `<img src="${cover(item.images[1])}" alt="" class="album-sheet sheet-2" aria-hidden="true" loading="lazy" decoding="async">` : '<div class="album-sheet sheet-2"></div>';
+        const img3 = item.images[2] ? `<img src="${cover(item.images[2])}" alt="" class="album-sheet sheet-3" aria-hidden="true" loading="lazy" decoding="async">` : '<div class="album-sheet sheet-3"></div>';
         return `<div class="modal-media-slot has-media album-slot" data-index="${index}">
           <div class="album-stack" aria-hidden="true">
             ${img3}
@@ -3341,14 +3420,18 @@ function openModal(projectId) {
 }
 
 function showModalScene() {
-  if (pendingModalScene) {
-    const id = pendingModalScene;
+  if (!pendingModalScene) {
+    resumeModalScene();
+    document.querySelector("#modalScene")?._resizeHandler?.();
+    return;
+  }
+  // Let the tab switch paint before the (blocking) WebGL setup starts.
+  const id = pendingModalScene;
+  requestAnimationFrame(() => setTimeout(() => {
+    if (pendingModalScene !== id || modalPanels.visual.hidden) return;
     pendingModalScene = null;
     initModalScene(id);
-  } else {
-    resumeModalScene();
-  }
-  document.querySelector("#modalScene")?._resizeHandler?.();
+  }));
 }
 
 function closeModal() {
@@ -3420,17 +3503,35 @@ function warmProject(projectId) {
     });
 }
 
+// The frame a video is showing now, as a stand-in until its copy has loaded.
+function videoFrame(video) {
+  if (!video || video.readyState < 2 || !video.videoWidth) return "";
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 640 / video.videoWidth);
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  try {
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.8);
+  } catch {
+    return "";
+  }
+}
+
 // The popup opens on the same image the card shows, so the two can morph into each other.
 function fillModalCover(projectId) {
   const cover = document.getElementById("modal-cover");
   const source = document.querySelector(`.project-card[data-project="${projectId}"] .card-img, .project-card[data-project="${projectId}"] .card-video`);
   cover.innerHTML = "";
   if (!source) return;
+  hydrateVideo(source);
   const media = source.cloneNode(true);
   media.className = source.classList.contains("contain") ? "contain" : "";
   media.removeAttribute("style");
   cover.appendChild(media);
   if (media.tagName === "VIDEO") {
+    const frame = videoFrame(source);
+    if (frame) media.poster = frame;
     media.muted = true;
     media.loop = true;
     media.setAttribute("playsinline", "");
@@ -3613,7 +3714,6 @@ document.querySelectorAll(".project-card").forEach((card) => {
   if (video) {
     video.muted = true;
     video.loop = true;
-    video.load(); // Force immediate preload and first-frame rendering
     let hoverTimeout = null;
 
     // Short intent delay so sweeping the cursor across the grid doesn't start every video.
@@ -3754,9 +3854,45 @@ function usePdfCanvas() {
   return navigator.pdfViewerEnabled === false || window.matchMedia("(max-width: 980px), (pointer: coarse)").matches;
 }
 
+// The viewer opens (or moves on) at once and shows this until the file itself is ready.
+// `events` are the element events that mean it can be seen.
+function markPending(element, events) {
+  mediaViewerDisplay.classList.add("is-pending");
+  mediaViewerDisplay.setAttribute("aria-busy", "true");
+  const settle = () => {
+    if (!element.isConnected) return; // already moved on to another item
+    mediaViewerDisplay.classList.remove("is-pending");
+    mediaViewerDisplay.removeAttribute("aria-busy");
+  };
+  events.forEach((name) => element.addEventListener(name, settle, { once: true }));
+  element.addEventListener("error", () => {
+    if (!element.isConnected) return;
+    settle();
+    const note = document.createElement("p");
+    note.className = "media-viewer-error";
+    note.setAttribute("role", "status");
+    note.textContent = "This file couldn't be loaded. Check your connection and open it again.";
+    element.replaceWith(note);
+  }, { once: true });
+  return settle;
+}
+
+// Fetch the photos on either side so next/previous has them ready.
+function preloadAdjacentImages() {
+  const count = mediaViewerItems.length;
+  if (count < 2) return;
+  [1, -1].forEach((step) => {
+    const next = mediaViewerItems[(mediaViewerIndex + step + count) % count];
+    const src = next?.type === "image" ? next.src : next?.poster;
+    if (src) new Image().src = src;
+  });
+}
+
 function renderMediaViewerItem(item) {
   // Clear previous content
   mediaViewerDisplay.innerHTML = "";
+  mediaViewerDisplay.classList.remove("is-pending");
+  mediaViewerDisplay.removeAttribute("aria-busy");
   mediaViewerOverlay.classList.toggle("pdf-active", item.type === "pdf");
   mediaViewerOverlay.classList.toggle("has-sequence", mediaViewerItems.length > 1);
   mediaViewerOverlay.classList.toggle("image-mode", item.type === "image");
@@ -3776,6 +3912,12 @@ function renderMediaViewerItem(item) {
     img.src = item.src;
     img.alt = displayTitle;
     mediaViewerDisplay.appendChild(img);
+    if (img.complete && img.naturalWidth) {
+      preloadAdjacentImages();
+    } else {
+      markPending(img, ["load"]);
+      img.addEventListener("load", () => img.isConnected && preloadAdjacentImages(), { once: true });
+    }
   } else if (item.type === "video") {
     const video = document.createElement("video");
     video.src = item.src;
@@ -3785,7 +3927,16 @@ function renderMediaViewerItem(item) {
     video.controls = true;
     video.muted = true;
     video.setAttribute("playsinline", "true");
+    if (!item.poster) {
+      // Stand in with the frame its thumbnail is already showing.
+      const thumb = [...document.querySelectorAll(".modal-media-slot video, .field-media-thumb video")]
+        .find((candidate) => candidate.getAttribute("src") === item.src);
+      const frame = videoFrame(thumb);
+      if (frame) video.poster = frame;
+    }
     mediaViewerDisplay.appendChild(video);
+    markPending(video, ["loadedmetadata", "loadeddata"]); // iOS sends only the first until play
+    preloadAdjacentImages();
   } else if (item.type === "pdf" && usePdfCanvas()) {
     // Phones can't show a PDF in an iframe, so draw its pages directly.
     const pages = document.createElement("div");
@@ -3801,9 +3952,12 @@ function renderMediaViewerItem(item) {
     open.textContent = "Open PDF ↗";
     pages.appendChild(open);
     mediaViewerDisplay.appendChild(pages);
+    const settle = markPending(pages, []);
     import("./src/pdfPages.js")
       .then(({ renderPdfPages }) => renderPdfPages(pages, item.src))
+      .then(settle)
       .catch(() => {
+        settle();
         const note = document.createElement("p");
         note.className = "media-viewer-pdf-error";
         note.textContent = "The report couldn't be shown here. Use Open PDF instead.";
@@ -3815,6 +3969,7 @@ function renderMediaViewerItem(item) {
     iframe.title = displayTitle;
     iframe.className = "media-viewer-pdf";
     mediaViewerDisplay.appendChild(iframe);
+    markPending(iframe, ["load"]);
   } else {
     // Conceptual placeholder presentation
     const placeholder = document.createElement("div");

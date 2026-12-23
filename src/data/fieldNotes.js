@@ -89,7 +89,7 @@ export const fieldNotes = [
     description: "OptiPrime team moment during RobotX preparation and outreach.",
     category: "people",
     album: "RobotX 2026 - SIT OptiPrime",
-    src: "./assets/field-notes/people/OptiPrime-with-DesmondLee.JPG",
+    src: "./assets/field-notes/people/OptiPrime-with-DesmondLee-web.jpg",
     type: "image",
     date: "2026-05-20",
   },
