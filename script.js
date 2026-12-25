@@ -126,7 +126,7 @@ function createSpacefield() {
   // painted into a land/water texture so land reads lighter than the ocean. A
   // faint 15° graticule sits on top. The sun lights one hemisphere and everything
   // dims across the terminator (the sun is placed relative to the satellite, see
-  // propagate()). An invisible depth occluder hides the far side. North is +y and
+  // place()). Fill and lines share one exact sphere, so they stay together at any altitude. North is +y and
   // the map's east runs toward +z, so spinning about +y turns Earth eastward.
   const EARTH_R = 11;
   const SUN_DIR = new THREE.Vector3(-0.35, 0.3, 0.88).normalize();
@@ -176,6 +176,7 @@ function createSpacefield() {
       fragmentShader: LINE_FRAG,
       transparent: true,
       depthWrite: false,
+      depthTest: false, // vFacing already hides the far side, exactly at the horizon
     });
   }
 
@@ -196,7 +197,7 @@ function createSpacefield() {
 
   // Paint the land polygons into an equirectangular mask (white = land).
   function landTexture(polygons) {
-    const w = lowPower ? 2048 : 4096;
+    const w = lowPower ? 4096 : Math.min(8192, renderer.capabilities.maxTextureSize);
     const h = w / 2;
     const cv = document.createElement("canvas");
     cv.width = w;
@@ -222,6 +223,8 @@ function createSpacefield() {
     }
     ctx.fill("evenodd");
     const tex = new THREE.CanvasTexture(cv);
+    tex.format = THREE.RedFormat; // one channel is enough, at a quarter of the memory
+    tex.onUpdate = () => { cv.width = cv.height = 0; tex.onUpdate = null; }; // on the GPU now
     // No mipmaps: the longitude seam in the shader would otherwise show as a line.
     tex.generateMipmaps = false;
     tex.minFilter = THREE.LinearFilter;
@@ -232,18 +235,22 @@ function createSpacefield() {
   function makeEarth() {
     const group = new THREE.Group();
 
-    // Invisible occluder: writes depth only, so far-side lines stay hidden.
+    // Invisible occluder: writes depth only, so stars behind Earth stay hidden.
     const occluder = new THREE.Mesh(
-      new THREE.SphereGeometry(EARTH_R * 0.995, 96, 64),
+      // Full size, or the atmosphere shows as a band inside the limb.
+      new THREE.SphereGeometry(EARTH_R, 256, 128),
       new THREE.MeshBasicMaterial({ colorWrite: false })
     );
     group.add(occluder);
 
     // Surface: ocean deep navy, land a lighter muted plum, both lifted on the day side,
     // with a pink rim at the limb. Land/water comes from a texture filled in once data loads.
+    // The mesh is only a shell to draw on: each pixel finds where its view ray meets the true
+    // sphere of radius EARTH_R, the same surface the lines sit on. Otherwise the fill and the
+    // outlines are at different heights and slide apart when seen from a low orbit.
     const landUniform = { value: null };
     const body = new THREE.Mesh(
-      new THREE.SphereGeometry(EARTH_R * 0.998, 96, 64),
+      new THREE.SphereGeometry(EARTH_R * 1.01, 96, 64),
       new THREE.ShaderMaterial({
         uniforms: {
           uSun: { value: SUN_DIR },
@@ -254,23 +261,22 @@ function createSpacefield() {
           uRim: { value: COL.pink.clone().lerp(COL.white, 0.2) },
           uLand: landUniform,
           uHasLand: { value: 0 },
+          uRadius: { value: EARTH_R },
         },
+        // Everything is handed over in Earth's own frame (the transpose undoes its rotation).
         vertexShader: `
-          varying vec3 vN;
-          varying vec3 vV;
-          varying vec3 vWorldN;
-          varying vec3 vObj;
+          uniform vec3 uSun;
+          varying vec3 vPos;
+          varying vec3 vCam;
+          varying vec3 vSun;
           void main() {
-            vObj = normalize(position);
-            vec4 wp = modelMatrix * vec4(position, 1.0);
-            vWorldN = normalize(wp.xyz);
-            vec4 mv = viewMatrix * wp;
-            vN = normalize(mat3(viewMatrix) * vWorldN);
-            vV = normalize(-mv.xyz);
-            gl_Position = projectionMatrix * mv;
+            mat3 toEarth = transpose(mat3(modelMatrix));
+            vPos = position;
+            vCam = toEarth * cameraPosition;
+            vSun = toEarth * uSun;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
           }`,
         fragmentShader: `
-          uniform vec3 uSun;
           uniform vec3 uNight;
           uniform vec3 uDay;
           uniform vec3 uLandNight;
@@ -278,22 +284,34 @@ function createSpacefield() {
           uniform vec3 uRim;
           uniform sampler2D uLand;
           uniform float uHasLand;
-          varying vec3 vN;
-          varying vec3 vV;
-          varying vec3 vWorldN;
-          varying vec3 vObj;
+          uniform float uRadius;
+          varying vec3 vPos;
+          varying vec3 vCam;
+          varying vec3 vSun;
           void main() {
+            vec3 ray = normalize(vPos - vCam);
+            float b = dot(vCam, ray);
+            vec3 nearest = vCam - b * ray;
+            float h = uRadius * uRadius - dot(nearest, nearest);
+            float edge = smoothstep(0.0, max(fwidth(h), 1e-5), h); // soft limb, one pixel wide
+            if (edge <= 0.0) discard;
+            vec3 n = normalize(vCam + (-b - sqrt(max(h, 0.0))) * ray);
+
             // Same lat/lon convention as surfacePoint(): lon = atan(z, -x).
-            float lat = asin(clamp(vObj.y, -1.0, 1.0));
-            float lon = atan(vObj.z, -vObj.x);
+            float lat = asin(clamp(n.y, -1.0, 1.0));
+            float lon = atan(n.z, -n.x);
             vec2 uv = vec2((lon + 3.14159265) / 6.28318531, 0.5 + lat / 3.14159265);
-            float land = uHasLand * texture2D(uLand, uv).r;
-            float lit = dot(vWorldN, uSun);
-            float day = smoothstep(-0.18, 0.4, lit);
+            // Cut the mask at its halfway value, which is where the coastline runs, so the
+            // fill ends on the outline instead of fading across a whole (5-10 km) texel.
+            float mask = texture2D(uLand, uv).r;
+            float soft = clamp(fwidth(mask), 0.02, 0.5);
+            float land = uHasLand * smoothstep(0.5 - soft, 0.5 + soft, mask);
+
+            float day = smoothstep(-0.18, 0.4, dot(n, vSun));
             vec3 col = mix(mix(uNight, uDay, day), mix(uLandNight, uLandDay, day), land);
-            float rim = pow(1.0 - clamp(dot(vN, vV), 0.0, 1.0), 3.0);
+            float rim = pow(1.0 - clamp(dot(n, -ray), 0.0, 1.0), 3.0);
             col = mix(col, uRim * 0.5, rim * mix(0.25, 1.0, day));
-            gl_FragColor = vec4(col, 0.94);
+            gl_FragColor = vec4(col, 0.94 * edge);
           }`,
         transparent: true,
         depthWrite: false,
@@ -348,15 +366,15 @@ function createSpacefield() {
     for (let latDeg = -75; latDeg <= 75; latDeg += 15) {
       const lat = (latDeg * Math.PI) / 180;
       for (let lon = -Math.PI; lon < Math.PI; lon += step) {
-        surfacePoint(lat, lon, EARTH_R * 1.001, grid);
-        surfacePoint(lat, lon + step, EARTH_R * 1.001, grid);
+        surfacePoint(lat, lon, EARTH_R, grid);
+        surfacePoint(lat, lon + step, EARTH_R, grid);
       }
     }
     for (let lonDeg = -180; lonDeg < 180; lonDeg += 15) {
       const lon = (lonDeg * Math.PI) / 180;
       for (let lat = -Math.PI / 2; lat < Math.PI / 2 - 1e-6; lat += step) {
-        surfacePoint(lat, lon, EARTH_R * 1.001, grid);
-        surfacePoint(lat + step, lon, EARTH_R * 1.001, grid);
+        surfacePoint(lat, lon, EARTH_R, grid);
+        surfacePoint(lat + step, lon, EARTH_R, grid);
       }
     }
     const gridGeo = new THREE.BufferGeometry();
@@ -381,8 +399,8 @@ function createSpacefield() {
             const a = line[k - 1];
             const b = line[k];
             if (isCutEdge(a, b)) continue;
-            surfacePoint(a[1] * d2r, a[0] * d2r, EARTH_R * 1.002, pos);
-            surfacePoint(b[1] * d2r, b[0] * d2r, EARTH_R * 1.002, pos);
+            surfacePoint(a[1] * d2r, a[0] * d2r, EARTH_R, pos);
+            surfacePoint(b[1] * d2r, b[0] * d2r, EARTH_R, pos);
           }
         }
         const g = new THREE.BufferGeometry();
@@ -3657,6 +3675,11 @@ function setCardExpanded(card, expand) {
   const fromMedia = media.getBoundingClientRect().height;
   const fromTags = tags.getBoundingClientRect().height;
   const fromMargin = parseFloat(getComputedStyle(tags).marginTop) || 0;
+  // Only cards with stacked media above their text trade height for tags.
+  if (!card.classList.contains("is-featured")) {
+    card.classList.toggle("is-expanded", expand);
+    return;
+  }
   card._layoutAnimations?.forEach((animation) => animation.cancel());
 
   card.classList.toggle("is-expanded", expand);
